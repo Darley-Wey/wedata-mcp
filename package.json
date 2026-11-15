@@ -1,0 +1,24 @@
+{
+  "name": "wedata-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test",
+    "login": "node scripts/login.mjs",
+    "login:desktop": "node scripts/desktop-login.mjs",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "axios": "^1.13.0",
+    "axios-cookiejar-support": "^6.0.4",
+    "playwright-core": "^1.65.1",
+    "tough-cookie": "^6.0.0",
+    "zod": "^3.25.0"
+  }
+}
