@@ -1,24 +1,32 @@
 {
   "name": "wedata-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "main": "dist/index.js",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/server.mjs",
-    "test": "node --test",
-    "login": "node scripts/login.mjs",
-    "login:desktop": "node scripts/desktop-login.mjs",
-    "verify": "node scripts/verify.mjs"
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.check.json --noEmit",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "tsx --test test/*.test.ts",
+    "verify": "tsx scripts/verify.ts",
+    "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@modelcontextprotocol/server": "^2.4.0",
     "axios": "^1.13.0",
     "axios-cookiejar-support": "^6.0.4",
-    "playwright-core": "^1.65.1",
     "tough-cookie": "^6.0.0",
-    "zod": "^3.25.0"
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
   }
 }
