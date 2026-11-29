@@ -22,6 +22,12 @@ const ok = (data: Record<string, unknown> = {}): HttpResponse => ({
   data: { base_resp: { ret: 0 }, ...data },
 });
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 interface RawMiniProgram {
   username: string;
   nickname?: string;
@@ -35,6 +41,9 @@ function fixture({
   setEmail = false,
   selectRet = 0,
   verified = true,
+  verifiedUsername = undefined as string | undefined,
+  timeout = 300000,
+  handoffGate = null as Promise<void> | null,
   sessionFile = null as string | null,
   authorizeGate = null as Promise<void> | null,
   qrStatuses = [405] as Array<number | Promise<number>>,
@@ -54,6 +63,7 @@ function fixture({
   const transport = new WeDataTransport({ sessionFile });
   let saves = 0;
   let passwordCode = 0;
+  let selectedUsername = "allowed";
 
   const originalSave = transport.save.bind(transport);
   transport.save = async () => {
@@ -63,6 +73,7 @@ function fixture({
 
   const auth = new AuthManager(transport, new SerialQueue(), {
     getCredentials,
+    timeout,
     nativeFactory: () => ({
       request: async <T = unknown>(args: HttpRequestConfig) => {
         nativeCalls.push(args);
@@ -144,6 +155,7 @@ function fixture({
           );
         }
         if (action === "oauthselect") {
+          selectedUsername = new URLSearchParams(String(args.data)).get("username")!;
           return respond({
             status: 200,
             headers: {},
@@ -177,6 +189,7 @@ function fixture({
           });
         }
         if (url.pathname === "/wxamp/wedata/login") {
+          if (handoffGate) await handoffGate;
           return respond({
             status: 302,
             headers: { location: `${WEDATA_ORIGIN}/mp2` },
@@ -206,9 +219,9 @@ function fixture({
         ? {
             authenticated: true,
             current_account: {
-              appid: "wx-allowed",
-              username: "allowed",
-              name: "测试小程序",
+              appid: `wx-${verifiedUsername ?? selectedUsername}`,
+              username: verifiedUsername ?? selectedUsername,
+              name: miniPrograms.find(({ username }) => username === selectedUsername)?.nickname ?? "",
             },
             switchable_accounts: [
               { appid: "wx-allowed", name: "测试小程序" },
@@ -626,6 +639,7 @@ test("MP QR login uses the OAuth code and MP state, then waits for an explicit m
     const finalState = f.auth.pollLogin();
     assert.equal(finalState.authenticated, true);
     assert.equal(finalState.selected_username, "only");
+    assert.equal(finalState.current_account?.username, "only");
     assert.equal(f.saves(), 1);
   } finally {
     f.auth.dispose();
@@ -766,7 +780,7 @@ test("QR flow carries a scan through scanned, choose_account, account selection,
     const complete = f.auth.pollLogin();
     assert.equal(complete.authenticated, true);
     assert.equal(complete.selected_username, "other");
-    assert.ok(complete.current_account);
+    assert.equal(complete.current_account?.username, "other");
     assert.ok(complete.switchable_accounts);
 
     const polls = f.mpCalls.filter(
@@ -807,3 +821,142 @@ test("AuthManager rejects concurrent desktop login with LOGIN_BUSY and allows QR
     f.auth.dispose();
   }
 });
+
+test("a verified session for a different account is never adopted", async (t) => {
+  const f = fixture({ verifiedUsername: "other" });
+  t.after(() => f.auth.dispose());
+  const previous = f.transport.jar;
+  await f.auth.startDesktopLogin({ username: "allowed" });
+  await f.desktop.pending;
+  assert.throws(() => f.auth.pollLogin(), { code: "WEDATA_SSO_FAILED" });
+  assert.equal(f.transport.jar, previous);
+  assert.equal(f.saves(), 0);
+});
+
+test("logout clears the main session even when checkpoint cleanup fails", async (t) => {
+  const f = fixture();
+  t.after(() => f.auth.dispose());
+  const previous = f.transport.jar;
+  const checkpointError = new Error("checkpoint cleanup failed");
+  const sessionError = new Error("session cleanup failed");
+  f.desktop.clearCheckpoint = async () => { throw checkpointError; };
+  await assert.rejects(f.auth.logout(), (error) => error === checkpointError);
+  assert.notEqual(f.transport.jar, previous);
+  f.transport.clearSession = async () => { throw sessionError; };
+  await assert.rejects(f.auth.logout(), (error) => error === sessionError);
+});
+
+test("a cancelled checkpoint miss does not start requests on the replacement attempt", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-stale-checkpoint-"));
+  const sessionFile = path.join(dir, "session.json");
+  const f = fixture({ sessionFile });
+  t.after(async () => {
+    f.auth.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const originalRead = fs.readFile;
+  const release = deferred();
+  t.mock.method(fs, "readFile", async (...args: Parameters<typeof originalRead>) => {
+    if (args[0] === `${sessionFile}.mp`) {
+      await release.promise;
+      throw Object.assign(new Error(), { code: "ENOENT" });
+    }
+    return originalRead(...args);
+  });
+
+  const stale = f.auth.startDesktopLogin({ username: "allowed" });
+  await f.auth.startQrLogin();
+  await f.desktop.pending;
+  const requestCount = f.mpCalls.length;
+  release.resolve();
+  await assert.rejects(stale, { code: "LOGIN_CANCELLED" });
+  assert.equal(f.mpCalls.length, requestCount);
+  assert.equal(f.auth.pollLogin().status, "choose_account");
+});
+
+test("checkpoint resume keeps the deadline active during handoff", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-resume-timeout-"));
+  const sessionFile = path.join(dir, "session.json");
+  const first = fixture({ sessionFile });
+  const gate = deferred();
+  const resumed = fixture({ sessionFile, timeout: 1000, handoffGate: gate.promise });
+  t.after(async () => {
+    first.auth.dispose();
+    resumed.auth.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  await first.auth.startDesktopLogin({ username: "allowed" });
+  await first.desktop.pending;
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = await resumed.auth.startDesktopLogin({ username: "allowed" });
+  assert.equal(state.status, "logging_in");
+  assert.equal(resumed.nativeCalls.length, 0);
+  t.mock.timers.tick(1000);
+  gate.resolve();
+  await resumed.desktop.pending;
+  assert.throws(() => resumed.auth.pollLogin(), { code: "DESKTOP_LOGIN_TIMEOUT" });
+  assert.equal(resumed.saves(), 0);
+});
+
+for (const stage of ["queued", "saving", "uninterrupted"] as const) {
+  test(`desktop session commit: ${stage}`, { timeout: 5000 }, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-commit-"));
+    const sessionFile = path.join(dir, "session.json");
+    const f = fixture({ sessionFile, timeout: 1000 });
+    t.after(async () => {
+      f.auth.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    const previous = f.transport.jar;
+    await previous.setCookie("prior=synthetic; Path=/; Secure", WEDATA_ORIGIN);
+    await f.transport.save();
+
+    const gate = deferred();
+    const reached = deferred();
+    if (stage === "queued") {
+      void f.transport.exclusive(() => gate.promise);
+      const adopt = f.transport.adoptSession.bind(f.transport);
+      f.transport.adoptSession = (...args) => {
+        const pending = adopt(...args);
+        reached.resolve();
+        return pending;
+      };
+    } else {
+      const save = f.transport.save.bind(f.transport);
+      let first = true;
+      f.transport.save = async () => {
+        await save();
+        if (first) {
+          first = false;
+          reached.resolve();
+          await gate.promise;
+        }
+      };
+    }
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await f.auth.startDesktopLogin({ username: "allowed" });
+    await reached.promise;
+    assert.equal(f.auth.pollLogin().authenticated, false);
+    if (stage !== "uninterrupted") t.mock.timers.tick(1000);
+    gate.resolve();
+    await f.desktop.pending;
+
+    const persisted = new WeDataTransport({ sessionFile });
+    await persisted.load();
+    const cookieNames = (await persisted.jar.getCookies(WEDATA_ORIGIN)).map(({ key }) => key);
+    if (stage === "uninterrupted") {
+      t.mock.timers.tick(1000);
+      assert.equal(f.auth.pollLogin().current_account?.username, "allowed");
+      assert.equal(f.auth.pollLogin().authenticated, true);
+      assert.notEqual(f.transport.jar, previous);
+      assert.deepEqual(cookieNames, ["wedatatoken"]);
+    } else {
+      assert.throws(() => f.auth.pollLogin(), { code: "DESKTOP_LOGIN_TIMEOUT" });
+      assert.equal(f.transport.jar, previous);
+      assert.deepEqual(cookieNames, ["prior"]);
+      assert.equal(f.saves(), stage === "queued" ? 1 : 3);
+    }
+  });
+}

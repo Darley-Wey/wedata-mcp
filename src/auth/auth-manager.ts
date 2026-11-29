@@ -61,8 +61,11 @@ export class AuthManager {
 
   async logout(): Promise<LogoutResult> {
     this.mpLogin.cancel();
-    await this.mpLogin.clearCheckpoint();
-    await this.transport.clearSession();
+    try {
+      await this.mpLogin.clearCheckpoint();
+    } finally {
+      await this.transport.clearSession();
+    }
     return { authenticated: false };
   }
 

@@ -28,11 +28,25 @@ export async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  handle = serveStdio(() => createServer(runtime), {
-    onerror(error) {
-      console.error("[wedata-mcp] stdio error:", error.message);
+  let activeServer: ReturnType<typeof createServer> | undefined;
+  handle = serveStdio(
+    () => {
+      const server = createServer(runtime);
+      activeServer = server;
+      server.server.onclose = () => {
+        // The SDK can replace a closed probe with a legacy server in the same turn.
+        setImmediate(() => {
+          if (activeServer === server) shutdown();
+        });
+      };
+      return server;
     },
-  });
+    {
+      onerror(error) {
+        console.error("[wedata-mcp] stdio error:", error.message);
+      },
+    },
+  );
 }
 
 if (

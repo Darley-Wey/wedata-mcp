@@ -48,6 +48,7 @@ export type HttpClientFactory = (jar: CookieJar) => HttpClientLike;
 export interface CgiRequestOptions {
   method?: "GET" | "POST";
   data?: unknown;
+  /** Plain query parameters. Encoded GET requests must pass their input via data. */
   params?: Record<string, unknown>;
   referer?: string;
   encoded?: boolean;
@@ -160,12 +161,18 @@ export class WeDataTransport {
   }
 
   async clearSession(): Promise<void> {
-    this.reset();
-    await this.store.clear();
+    await this.queue.run(async () => {
+      this.reset();
+      await this.store.clear();
+    });
   }
 
-  async adoptSession(jar: CookieJar): Promise<void> {
+  async adoptSession(
+    jar: CookieJar,
+    attempt?: { isCurrent: () => boolean; onCommit: () => void },
+  ): Promise<void> {
     await this.queue.run(async () => {
+      if (attempt && !attempt.isCurrent()) return;
       const previous = this.jar;
       try {
         this.reset(jar);
@@ -177,6 +184,12 @@ export class WeDataTransport {
           "SESSION_SAVE_ERROR",
         );
       }
+      if (attempt && !attempt.isCurrent()) {
+        this.reset(previous);
+        await this.save();
+        return;
+      }
+      attempt?.onCommit();
     });
   }
 
@@ -245,6 +258,12 @@ export class WeDataTransport {
     options: CgiRequestOptions,
   ): Promise<{ params: Record<string, unknown> | undefined; body: unknown }> {
     if (encoded) {
+      if (method === "GET" && options.params !== undefined) {
+        throw new WeDataError(
+          "编码 GET 请求请通过 data 传递参数",
+          "INVALID_ARGUMENT",
+        );
+      }
       const payload = await this.codec.encode(options.data ?? {});
       return method === "GET"
         ? { params: payload, body: undefined }

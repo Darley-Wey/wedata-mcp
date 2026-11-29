@@ -448,16 +448,6 @@ export class MpLoginService {
     this.jar = new CookieJar();
     this.mp = this.createMpClient(this.jar);
 
-    if (
-      mode === "desktop" &&
-      username &&
-      (await this.restoreCheckpoint(username, generation))
-    ) {
-      this._status = "logging_in";
-      this.run(() => this.handoffData(generation), generation);
-      return this.poll();
-    }
-
     this.expiration = setTimeout(() => {
       this.cancel();
       this._mode = mode;
@@ -471,7 +461,18 @@ export class MpLoginService {
     }, this.timeout);
     this.expiration.unref?.();
 
+    if (mode === "desktop" && username) {
+      const restored = await this.restoreCheckpoint(username, generation);
+      this.ensureCurrent(generation);
+      if (restored) {
+        this._status = "logging_in";
+        this.run(() => this.handoffData(generation), generation);
+        return this.poll();
+      }
+    }
+
     await this.mpRequest(`${MP_ORIGIN}/`);
+    this.ensureCurrent(generation);
     const begin = await this.mpRequest<MpJsonResponse>(
       `${MP_ORIGIN}/cgi-bin/bizlogin?action=startlogin`,
       {
@@ -748,6 +749,7 @@ export class MpLoginService {
     generation: number,
   ): Promise<boolean> {
     const saved = await this.checkpointStore.read();
+    this.ensureCurrent(generation);
     if (!saved || saved.username !== username) return false;
     let jar: CookieJar;
     try {
@@ -760,8 +762,10 @@ export class MpLoginService {
     }
     this.jar = jar;
     this.mp = this.createMpClient(this.jar);
-    this.home = await this.follow(trustedUrl(saved.homeUrl), generation);
-    if (/pages\/login\/loginpage\//.test(this.home.html)) {
+    const home = await this.follow(trustedUrl(saved.homeUrl), generation);
+    this.ensureCurrent(generation);
+    this.home = home;
+    if (/pages\/login\/loginpage\//.test(home.html)) {
       await this.clearCheckpoint();
       return false;
     }
@@ -835,6 +839,7 @@ export class MpLoginService {
       ).map((c) => c.key),
     });
 
+    this.ensureCurrent(generation);
     const candidate = this.transport.createCandidate();
     candidate.reset(this.jar);
     const auth = await (this.verifyCandidate
@@ -847,15 +852,27 @@ export class MpLoginService {
       );
     }
 
-    await this.queue.run(async () => {
-      if (generation !== this.generation) return;
-      await this.transport.adoptSession(this.jar);
-      this.currentAccount = auth.current_account;
-      this.switchableAccounts = auth.switchable_accounts;
-      this._status = "authenticated";
-      this.agent?.destroy();
-      this.agent = null;
-      this.clearExpiration();
-    });
+    this.ensureCurrent(generation);
+    if (auth.current_account.username !== this.selectedAccount?.username) {
+      throw new WeDataError(
+        "We分析鉴权账号与所选小程序不一致",
+        "WEDATA_SSO_FAILED",
+      );
+    }
+
+    const jar = this.jar;
+    await this.queue.run(() =>
+      this.transport.adoptSession(jar, {
+        isCurrent: () => generation === this.generation,
+        onCommit: () => {
+          this.currentAccount = auth.current_account;
+          this.switchableAccounts = auth.switchable_accounts;
+          this._status = "authenticated";
+          this.agent?.destroy();
+          this.agent = null;
+          this.clearExpiration();
+        },
+      }),
+    );
   }
 }

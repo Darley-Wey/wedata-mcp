@@ -79,6 +79,19 @@ test("requestJson sends swedatatoken from CookieJar, handles GET/POST encoding a
   assert.deepEqual(calls[1]?.data, { raw: 42 });
 });
 
+test("requestJson rejects plain params on a GET with default encoding", async () => {
+  const { transport, calls } = createTransport(() => ({
+    status: 200,
+    headers: {},
+    data: {},
+  }));
+  await assert.rejects(
+    transport.requestJson("/login/getLoginList", { params: { page: 1 } }),
+    { code: "INVALID_ARGUMENT" },
+  );
+  assert.equal(calls.length, 0);
+});
+
 test("requestJson maps HTTP, network, and upstream ret codes without leaking secrets", async () => {
   const network = createTransport(() => {
     throw new Error("Cookie: secret-token; body=private");
