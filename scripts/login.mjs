@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WeDataClient } from "../src/client.mjs";
 import { loadProjectEnv } from "../src/env.mjs";
+import { waitForLogin } from "./login-progress.mjs";
 
 loadProjectEnv();
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -11,7 +12,7 @@ const sessionFile = path.resolve(
 );
 const client = new WeDataClient({ sessionFile });
 try {
-  const image = await client.loginStart();
+  const image = await client.loginStart({ username: process.argv[2] });
   const extension = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -19,25 +20,12 @@ try {
     "image/webp": "webp",
   }[image.mimeType];
   const qrPath = path.join(path.dirname(sessionFile), `login-qr.${extension}`);
+  await fs.mkdir(path.dirname(qrPath), { recursive: true, mode: 0o700 });
   await fs.writeFile(qrPath, image.data, { mode: 0o600 });
   console.log(`二维码：${qrPath}`);
-  console.log("请用微信扫码，在手机上选择小程序账号并确认，最长等待 5 分钟。");
-  const deadline = Date.now() + 5 * 60 * 1000;
-  let previous = "";
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    const result = await client.loginPoll();
-    if (result.status !== previous) console.log(`扫码状态：${result.status}`);
-    previous = result.status;
-    if (result.authenticated) {
-      console.log("独立登录成功，会话已保存。可启动 MCP 服务。");
-      process.exitCode = 0;
-      break;
-    }
-    if (["expired", "rejected", "failed"].includes(result.status))
-      throw new Error("登录未完成");
-  }
-  if (previous !== "authenticated") throw new Error("登录超时");
+  console.log("请用微信扫码并在手机上确认登录。");
+  await waitForLogin(client.qrLogin);
+  console.log("登录成功，We分析会话已保存。");
 } catch (error) {
   console.error(
     error.code
@@ -45,4 +33,6 @@ try {
       : "登录未完成，请重新运行 npm run login。",
   );
   process.exitCode = 1;
+} finally {
+  client.qrLogin?.cancel();
 }

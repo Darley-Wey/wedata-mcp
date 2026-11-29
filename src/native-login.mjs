@@ -8,6 +8,7 @@ import { wrapper } from "axios-cookiejar-support";
 import { CookieJar } from "tough-cookie";
 import { WeDataClient, WeDataError } from "./client.mjs";
 import { trustedUrl } from "./desktop-login.mjs";
+import { createQrCode, waitForQrCode } from "./qr-login.mjs";
 import { hashPassword } from "./password.mjs";
 
 const MP = "https://mp.weixin.qq.com";
@@ -63,7 +64,7 @@ export function dataEntry(html, base) {
   throw new WeDataError("公众号主页未找到数据鉴权入口", "SSO_LINK_NOT_FOUND");
 }
 
-export class NativeDesktopLogin {
+export class MpLogin {
   constructor(
     owner,
     {
@@ -96,7 +97,6 @@ export class NativeDesktopLogin {
   }
 
   cancel() {
-    this.passwordHash = null;
     this.generation++;
     this.controller?.abort();
     clearTimeout(this.expiration);
@@ -104,21 +104,29 @@ export class NativeDesktopLogin {
     this.agent?.destroy();
     this.status = "idle";
     this.accounts = [];
+    this.selectedAccount = null;
+    this.weDataAccounts = null;
     this.error = null;
   }
 
   poll() {
     if (this.error) throw this.error;
     return {
-      mode: "native",
+      mode: this.mode ?? "native",
       status: this.status,
       authenticated: this.status === "authenticated",
+      ...(this.status === "authenticated"
+        ? {
+            selected_username: this.selectedAccount.username,
+            ...(this.mode === "qr" ? { accounts: this.weDataAccounts } : {}),
+          }
+        : {}),
       ...(this.status === "choose_account"
         ? {
             accounts: this.accounts.map((a) => ({
               username: a.username,
               name: a.nickname ?? a.nick_name ?? a.name ?? "",
-              type: a.type,
+              type: "mini_program",
             })),
           }
         : {}),
@@ -141,11 +149,10 @@ export class NativeDesktopLogin {
         error instanceof WeDataError
           ? error
           : new WeDataError(
-              "纯 HTTP 快捷登录失败，请重试或使用浏览器登录方式",
+              "公众平台登录失败，请重试或使用浏览器登录方式",
               "NATIVE_LOGIN_FAILED",
             );
       this.status = "failed";
-      this.passwordHash = null;
       clearTimeout(this.expiration);
       this.closePasswordBridge();
       this.agent?.destroy();
@@ -220,10 +227,17 @@ export class NativeDesktopLogin {
     return response;
   }
 
-  async follow(value) {
+  ensureCurrent(generation) {
+    if (generation !== this.generation)
+      throw new WeDataError("登录已取消", "LOGIN_CANCELLED");
+  }
+
+  async follow(value, generation = this.generation) {
     let url = trustedUrl(value);
     for (let i = 0; i < 10; i++) {
+      this.ensureCurrent(generation);
       const response = await this.mpRequest(url);
+      this.ensureCurrent(generation);
       if (
         [301, 302, 303, 307, 308].includes(response.status) &&
         response.headers.location
@@ -254,27 +268,25 @@ export class NativeDesktopLogin {
   }
 
   async start(args = {}) {
-    if (!["idle", "authenticated", "failed"].includes(this.status))
+    if (
+      !["idle", "authenticated", "failed", "expired", "rejected"].includes(
+        this.status,
+      )
+    )
       throw new WeDataError("已有快捷登录进行中", "LOGIN_BUSY");
+    this.cancel();
+    const generation = this.generation;
+    this.status = "starting";
     try {
-      return await this.initialize(args);
+      return await this.initialize(args, generation);
     } catch (error) {
-      this.cancel();
+      if (generation === this.generation) this.cancel();
       throw error;
     }
   }
 
-  async initialize({ username = null } = {}) {
-    if (!["idle", "authenticated", "failed"].includes(this.status))
-      throw new WeDataError("已有快捷登录进行中", "LOGIN_BUSY");
-    this.cancel();
-    const credentials = this.getCredentials();
-    username ??= credentials.username?.trim() || null;
-    this.passwordHash = credentials.password
-      ? hashPassword(credentials.password)
-      : null;
-    const generation = this.generation;
-    this.preferredUsername = username;
+  async initialize({ username = null, mode = "native" }, generation) {
+    this.mode = mode;
     this.controller = new AbortController();
     this.jar = new CookieJar();
     this.mp = this.mpFactory
@@ -288,6 +300,80 @@ export class NativeDesktopLogin {
             headers: { "User-Agent": USER_AGENT },
           }),
         );
+    if (
+      mode === "native" &&
+      username &&
+      (await this.restoreCheckpoint(username))
+    ) {
+      this.status = "logging_in";
+      this.run(() => this.handoffData(generation), generation);
+      return this.poll();
+    }
+    this.expiration = setTimeout(() => {
+      this.cancel();
+      this.status = mode === "qr" ? "expired" : "failed";
+      if (mode !== "qr")
+        this.error = new WeDataError(
+          "快捷登录会话已超时，请重新开始",
+          "DESKTOP_LOGIN_TIMEOUT",
+        );
+    }, this.timeout);
+    this.expiration.unref?.();
+    await this.mpRequest(MP + "/");
+    const begin = await this.mpRequest(
+      MP + "/cgi-bin/bizlogin?action=startlogin",
+      {
+        method: "POST",
+        json: true,
+        data: {
+          userlang: "zh_CN",
+          redirect_url: "",
+          login_type: 3,
+          sessionid: Date.now() + "" + Math.floor(Math.random() * 100),
+        },
+      },
+    );
+    this.ensureCurrent(generation);
+    this.uuid = begin.data.uuid;
+    if (!this.uuid)
+      throw new WeDataError(
+        "公众号登录会话创建失败",
+        "MP_LOGIN_PROTOCOL_ERROR",
+      );
+    return mode === "qr"
+      ? this.startQr(username, generation)
+      : this.startDesktop(username, generation);
+  }
+
+  async startQr(username, generation) {
+    const { image, pollUrl } = await createQrCode(
+      this.mp,
+      {
+        ...APP,
+        redirect_uri: SECOND_CHECK.redirect_uri,
+        state: this.uuid,
+      },
+      this.controller.signal,
+    );
+    this.ensureCurrent(generation);
+    this.status = "waiting";
+    this.run(async () => {
+      const code = await waitForQrCode(
+        this.mp,
+        pollUrl,
+        this.controller.signal,
+        (status) => {
+          if (generation === this.generation) this.status = status;
+        },
+      );
+      if (generation !== this.generation) return;
+      if (code) await this.loadAccounts(code, username, generation);
+      else clearTimeout(this.expiration);
+    }, generation);
+    return image;
+  }
+
+  async startDesktop(username, generation) {
     this.agent = new https.Agent({
       keepAlive: true,
       lookup: (_host, options, cb) =>
@@ -312,31 +398,6 @@ export class NativeDesktopLogin {
             "Sec-Fetch-Site": "same-site",
           },
         });
-    if (await this.restoreCheckpoint(username)) {
-      this.status = "logging_in";
-      this.run(() => this.handoffData(generation), generation);
-      return this.poll();
-    }
-    await this.mpRequest(MP + "/");
-    const begin = await this.mpRequest(
-      MP + "/cgi-bin/bizlogin?action=startlogin",
-      {
-        method: "POST",
-        json: true,
-        data: {
-          userlang: "zh_CN",
-          redirect_url: "",
-          login_type: 3,
-          sessionid: Date.now() + "" + Math.floor(Math.random() * 100),
-        },
-      },
-    );
-    this.uuid = begin.data.uuid;
-    if (!this.uuid)
-      throw new WeDataError(
-        "公众号登录会话创建失败",
-        "MP_LOGIN_PROTOCOL_ERROR",
-      );
     let first;
     for (const port of PORTS) {
       this.port = port;
@@ -371,18 +432,6 @@ export class NativeDesktopLogin {
         first.jsdata.authorize_uuid !== second.jsdata.authorize_uuid,
     });
     this.status = "waiting_confirmation";
-    this.expiration = setTimeout(() => {
-      this.error = new WeDataError(
-        "快捷登录会话已超时，请重新开始",
-        "DESKTOP_LOGIN_TIMEOUT",
-      );
-      this.status = "failed";
-      this.controller.abort();
-      this.passwordHash = null;
-      this.closePasswordBridge();
-      this.agent?.destroy();
-    }, this.timeout);
-    this.expiration.unref?.();
     this.run(async () => {
       const result = await this.local(
         "/api/authorize",
@@ -411,37 +460,36 @@ export class NativeDesktopLogin {
           "桌面微信未返回授权码",
           "DESKTOP_LOGIN_PROTOCOL_ERROR",
         );
-      this.status = "logging_in";
-      const response = await this.mpRequest(
-        MP + "/cgi-bin/oauthlogin?action=oauthlogin",
-        { method: "POST", json: true, data: { code, state: this.uuid } },
-      );
-      this.accounts = [
-        ...(response.data.wxa_list?.list ?? []).map((a) => ({
-          ...a,
-          type: "mini_program",
-        })),
-        ...(response.data.biz_list?.list ?? []).map((a) => ({
-          ...a,
-          type: "official_account",
-        })),
-        ...(response.data.service_biz_list?.list ?? []).map((a) => ({
-          ...a,
-          type: "service_account",
-        })),
-      ];
-      if (!this.accounts.length)
-        throw new WeDataError("微信没有可登录账号", "NO_LOGIN_ACCOUNT");
-      this.status = "choose_account";
-      const mini = this.accounts.filter((a) => a.type === "mini_program");
-      if (this.preferredUsername)
-        await this.complete(
-          this.getAccount(this.preferredUsername),
-          generation,
-        );
-      else if (mini.length === 1) await this.complete(mini[0], generation);
+      await this.loadAccounts(code, username, generation);
     }, generation);
     return this.poll();
+  }
+
+  async loadAccounts(code, username, generation) {
+    this.status = "logging_in";
+    const response = await this.mpRequest(
+      MP + "/cgi-bin/oauthlogin?action=oauthlogin",
+      {
+        method: "POST",
+        json: true,
+        allowedReturns: [0],
+        data: { code, state: this.uuid },
+      },
+    );
+    if (generation !== this.generation) return;
+    this.accounts = (response.data.wxa_list?.list ?? []).filter(
+      (account) => account?.username,
+    );
+    if (!this.accounts.length)
+      throw new WeDataError(
+        "本次微信授权没有可登录的小程序",
+        "NO_LOGIN_ACCOUNT",
+      );
+    const preferred = this.accounts.find(
+      (account) => account.username === username,
+    );
+    if (preferred) await this.complete(preferred, generation);
+    else this.status = "choose_account";
   }
 
   getAccount(username) {
@@ -478,13 +526,17 @@ export class NativeDesktopLogin {
       throw new WeDataError("登录已取消", "LOGIN_CANCELLED");
     this.selectedAccount = account;
     if (selected.data.need_check_pwd) {
-      this.status = "password_required";
-      if (this.passwordHash) {
-        const hash = this.passwordHash;
-        this.passwordHash = null;
-        await this.verifyPasswordHash(hash, generation);
+      const { username, password } = this.getCredentials();
+      if (
+        password &&
+        (!username?.trim() || username.trim() === account.username)
+      ) {
+        this.status = "password_required";
+        await this.verifyPasswordHash(hashPassword(password), generation);
       } else {
         await this.startPasswordBridge(generation);
+        this.ensureCurrent(generation);
+        this.status = "password_required";
       }
       return;
     }
@@ -514,10 +566,14 @@ export class NativeDesktopLogin {
   }
 
   async startPasswordBridge(generation) {
-    this.passwordDirectory = await fs.mkdtemp(
-      path.join(os.tmpdir(), "wedata-login-"),
-    );
-    await fs.chmod(this.passwordDirectory, 0o700);
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-login-"));
+    if (generation !== this.generation) {
+      await fs.rm(directory, { recursive: true, force: true });
+      this.ensureCurrent(generation);
+    }
+    this.passwordDirectory = directory;
+    await fs.chmod(directory, 0o700);
+    this.ensureCurrent(generation);
     const socketPath = path.join(this.passwordDirectory, "verify.sock");
     this.passwordServer = net.createServer((socket) => {
       socket.setTimeout(120000, () => socket.destroy());
@@ -565,6 +621,7 @@ export class NativeDesktopLogin {
       this.passwordServer.listen(socketPath, resolve);
     });
     await fs.chmod(socketPath, 0o600);
+    this.ensureCurrent(generation);
     const helper = new URL("../scripts/verify-password.mjs", import.meta.url);
     const quote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
     this.passwordCommand = `${quote(process.execPath)} ${quote(decodeURIComponent(helper.pathname))} ${quote(socketPath)}`;
@@ -607,6 +664,7 @@ export class NativeDesktopLogin {
         );
       if (code === 200138)
         throw new WeDataError("官网提示操作频繁，请稍后重试", "RATE_LIMITED");
+      this.ensureCurrent(generation);
       verified = true;
       this.status = "logging_in";
       await this.finishLogin(generation);
@@ -663,7 +721,7 @@ export class NativeDesktopLogin {
       if (error.code === "ENOENT") return false;
       throw new WeDataError("无法读取公众号会话文件", "MP_SESSION_FILE_ERROR");
     }
-    if (username && saved.username !== username) return false;
+    if (saved.username !== username) return false;
     this.jar = CookieJar.deserializeSync(saved.jar);
     this.mp = this.mpFactory
       ? this.mpFactory(this.jar)
@@ -704,7 +762,9 @@ export class NativeDesktopLogin {
     if (generation !== this.generation)
       throw new WeDataError("登录已取消", "LOGIN_CANCELLED");
     await this.saveCheckpoint(login.data.redirect_url, generation);
-    this.home = await this.follow(login.data.redirect_url);
+    const home = await this.follow(login.data.redirect_url, generation);
+    this.ensureCurrent(generation);
+    this.home = home;
     await this.handoffData(generation);
   }
 
@@ -728,7 +788,8 @@ export class NativeDesktopLogin {
       path: new URL(entry).pathname,
       queryKeys: [...new URL(entry).searchParams.keys()],
     });
-    const landing = await this.follow(entry);
+    const landing = await this.follow(entry, generation);
+    this.ensureCurrent(generation);
     this.trace("landing", {
       origin: new URL(landing.url).origin,
       path: new URL(landing.url).pathname,
@@ -757,11 +818,14 @@ export class NativeDesktopLogin {
           "SESSION_SAVE_ERROR",
         );
       }
+      this.weDataAccounts = auth.accounts ?? [];
       this.status = "authenticated";
-      this.passwordHash = null;
+      this.agent?.destroy();
+      clearTimeout(this.expiration);
+      this.closePasswordBridge();
     });
-    this.agent?.destroy();
-    clearTimeout(this.expiration);
-    this.closePasswordBridge();
   }
 }
+
+// Keep the existing import available to desktop login callers.
+export { MpLogin as NativeDesktopLogin };

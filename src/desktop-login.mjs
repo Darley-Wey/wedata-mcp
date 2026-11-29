@@ -267,18 +267,15 @@ export class DesktopLogin {
       this.status = "additional_verification_required";
       return false;
     }
-    if (
-      state.choosing &&
-      state.accounts.length &&
-      this.status !== "logging_in"
-    ) {
-      this.accounts = state.accounts;
-      this.status = "choose_account";
-      const mini = this.accounts.filter(
+    if (state.choosing && this.status !== "logging_in") {
+      this.accounts = state.accounts.filter(
         (account) => account.type === "mini_program",
       );
-      if (this.preferredUsername) await this.select(this.preferredUsername);
-      else if (mini.length === 1) await this.select(mini[0].username);
+      if (!this.accounts.length)
+        throw new WeDataError("本次微信授权没有可登录的小程序", "NO_LOGIN_ACCOUNT");
+      this.status = "choose_account";
+      if (this.accounts.some((a) => a.username === this.preferredUsername))
+        await this.select(this.preferredUsername);
       return false;
     }
     if (!this.fastRequested) {

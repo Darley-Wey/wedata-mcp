@@ -5,12 +5,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { WeDataClient, WeDataError } from "./client.mjs";
 import { DesktopLogin } from "./desktop-login.mjs";
-import { NativeDesktopLogin } from "./native-login.mjs";
+import { MpLogin } from "./native-login.mjs";
 import { loadProjectEnv } from "./env.mjs";
 
 export function createServer(client) {
   client.desktop ??= new DesktopLogin(client);
-  client.nativeDesktop ??= new NativeDesktopLogin(client);
+  client.nativeDesktop ??= new MpLogin(client);
   const server = new McpServer({ name: "wedata-mcp", version: "0.1.0" });
   function register(name, description, inputSchema, operation) {
     server.registerTool(
@@ -39,7 +39,7 @@ export function createServer(client) {
                 },
                 {
                   type: "text",
-                  text: "请用微信扫码，在手机上选择账号并确认。随后调用 wedata_login_poll。",
+                  text: "请用微信扫码并在手机上确认，然后调用 wedata_login_poll。预选账号匹配时会自动继续登录。",
                 },
               ],
             };
@@ -71,35 +71,33 @@ export function createServer(client) {
       },
     );
   }
+  const loginUsername = z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "用户已指定小程序 username 时直接传入。匹配本次授权列表后自动继续登录。",
+    );
   register(
     "wedata_desktop_login_start",
     "使用桌面微信快捷登录并通过公众号数据入口完成 We分析鉴权。默认 native 纯 HTTP；browser 使用独立临时浏览器，适用于官方要求额外验证的情况。",
     {
       mode: z.enum(["native", "browser"]).default("native"),
-      username: z
-        .string()
-        .min(1)
-        .optional()
-        .describe(
-          "可选：预选的小程序 username；默认读取 WEDATA_USERNAME，必须属于本次登录账号列表",
-        ),
+      username: loginUsername,
     },
     (args) => {
       const next =
         args.mode === "browser" ? client.desktop : client.nativeDesktop;
-      if (client.activeDesktop && client.activeDesktop !== next)
-        client.activeDesktop.cancel();
+      if (client.activeLogin && client.activeLogin !== next)
+        client.activeLogin.cancel();
+      client.activeLogin = next;
       client.activeDesktop = next;
-      return client.activeDesktop.start({
-        ...args,
-        username:
-          args.username ?? (process.env.WEDATA_USERNAME?.trim() || undefined),
-      });
+      return next.start(args);
     },
   );
   register(
     "wedata_desktop_login_poll",
-    "检查桌面微信快捷登录进度。若返回 choose_account，请调用 wedata_desktop_login_select_account。",
+    "检查桌面微信快捷登录进度。若返回 choose_account，请调用 wedata_login_select_account。",
     {},
     () => (client.activeDesktop ?? client.nativeDesktop).poll(),
   );
@@ -112,25 +110,38 @@ export function createServer(client) {
   );
   register(
     "wedata_login_start",
-    "创建独立微信扫码登录会话并返回二维码。会替换本 MCP 服务自己的会话。",
-    {},
-    () => client.loginStart(),
+    "获取微信公众平台登录二维码。手机确认后可选择小程序，We分析鉴权成功后保存会话。",
+    { username: loginUsername },
+    (args) => client.loginStart(args),
   );
   register(
     "wedata_login_poll",
-    "检查二维码扫码状态；确认后获取登录票据。每次只轮询一次，建议间隔至少 1 秒。",
+    "检查公众平台扫码登录进度。choose_account 返回可选小程序，请调用 wedata_login_select_account，再轮询至 authenticated。",
     {},
     () => client.loginPoll(),
   );
   register(
+    "wedata_login_select_account",
+    "传入 choose_account 列表中的小程序 username 并继续登录。用户已指定的名称或账号能唯一匹配时，直接选择该项。",
+    { username: z.string().min(1) },
+    ({ username }) => {
+      if (!client.activeLogin)
+        throw new WeDataError(
+          "请先发起登录并获取小程序列表",
+          "LOGIN_STATE_ERROR",
+        );
+      return client.activeLogin.select(username);
+    },
+  );
+  register(
     "wedata_auth_status",
-    "检查独立会话是否有效，返回可登录的小程序账号。",
+    "查询当前 We分析会话。authenticated 为 true 时，current_account 是当前查询日志的小程序，含 appid、username 和 name。switchable_accounts 是可以切换到的账号列表，可能为空。accounts 是该列表的兼容字段。会话过期时返回 login_required。",
     {},
     () => client.authStatus(),
   );
   register(
     "wedata_select_account",
-    "切换本 MCP 会话的小程序账号，appid 必须来自鉴权状态返回的账号列表。",
+    "切换已登录的 We分析会话，appid 取自 wedata_auth_status 返回的 switchable_accounts。",
     { appid: z.string().min(1) },
     (args) => client.selectAccount(args.appid),
   );

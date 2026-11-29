@@ -7,6 +7,9 @@ import path from "node:path";
 import { NativeDesktopLogin, dataEntry } from "../src/native-login.mjs";
 import { WeDataClient } from "../src/client.mjs";
 import { createHash } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createServer } from "../src/server.mjs";
 
 const MP = "https://mp.weixin.qq.com";
 const WEDATA = "https://wedata.weixin.qq.com";
@@ -21,6 +24,16 @@ function fixture({
   verified = true,
   sessionFile = null,
   authorizeGate = null,
+  qrStatuses = [405],
+  miniPrograms = [
+    {
+      username: "allowed",
+      nickname: "测试小程序",
+      email: "synthetic@example.com",
+      acct_type: 3,
+    },
+    { username: "other", nickname: "另一个小程序" },
+  ],
   getCredentials = () => ({}),
 } = {}) {
   const nativeCalls = [],
@@ -69,19 +82,30 @@ function fixture({
         const url = new URL(args.url),
           action = url.searchParams.get("action");
         if (action === "startlogin") return ok({ uuid: "mp-session" });
+        if (url.pathname === "/connect/qrconnect")
+          return {
+            status: 200,
+            data: '<img src="/connect/qrcode/scan-uuid"><script>var usenewdomain = "1"</script>',
+          };
+        if (url.pathname === "/connect/qrcode/scan-uuid")
+          return {
+            status: 200,
+            headers: { "content-type": "image/jpeg" },
+            data: Buffer.from("qr"),
+          };
+        if (url.pathname === "/connect/l/qrconnect") {
+          const status = await qrStatuses.shift();
+          return {
+            status: 200,
+            data: `window.wx_errcode=${status};window.wx_code='${status === 405 ? "qr-code" : ""}';`,
+          };
+        }
         if (action === "oauthlogin")
           return ok({
-            wxa_list: {
-              list: [
-                {
-                  username: "allowed",
-                  nickname: "测试小程序",
-                  email: "synthetic@example.com",
-                  acct_type: 3,
-                },
-                { username: "other", nickname: "另一个小程序" },
-              ],
-            },
+            wxa_list: { list: miniPrograms },
+            biz_list: { list: [{ username: "official" }] },
+            service_biz_list: { list: [{ username: "service" }] },
+            wxproduct_list: { list: [{ username: "shop" }] },
           });
         if (action === "oauthselect")
           return ok({ need_check_pwd: needPassword });
@@ -184,7 +208,7 @@ test("dynamic wxamp homepage resolves the official server-side WeData entry", ()
   );
 });
 
-test("configured account and password verify automatically without a terminal bridge", async () => {
+test("a configured username never selects a mini program; its password works after selection", async () => {
   const password = " synthetic-long-password ";
   const f = fixture({
     needPassword: true,
@@ -198,6 +222,10 @@ test("configured account and password verify automatically without a terminal br
   try {
     await f.desktop.start();
     await f.desktop.pending;
+    assert.equal(f.desktop.status, "choose_account");
+    assert.ok(!f.mpCalls.some((call) => call.url.includes("oauthselect")));
+    f.desktop.select("allowed");
+    await f.desktop.pending;
     assert.equal(f.desktop.status, "authenticated");
     const verification = f.mpCalls.find((call) =>
       call.url.includes("oauthcheckpwd"),
@@ -209,7 +237,6 @@ test("configured account and password verify automatically without a terminal br
       createHash("md5").update(password.slice(0, 16)).digest("hex"),
     );
     assert.equal(f.desktop.passwordServer, null);
-    assert.equal(f.desktop.passwordHash, null);
     assert.equal(JSON.stringify(f.desktop.poll()).includes(password), false);
   } finally {
     f.desktop.cancel();
@@ -217,7 +244,7 @@ test("configured account and password verify automatically without a terminal br
 });
 
 test("an explicit account takes precedence and credentials refresh for each login", async () => {
-  const configuration = { username: "other", password: "synthetic-first" };
+  const configuration = { username: "allowed", password: "synthetic-first" };
   const f = fixture({
     needPassword: true,
     getCredentials: () => configuration,
@@ -259,7 +286,7 @@ test("an incorrect configured password reports an error after one attempt", asyn
   });
   f.setPasswordCode(200132);
   try {
-    await f.desktop.start();
+    await f.desktop.start({ username: "allowed" });
     await f.desktop.pending;
     assert.equal(f.desktop.status, "failed");
     assert.equal(f.desktop.error.code, "PASSWORD_INCORRECT");
@@ -267,7 +294,6 @@ test("an incorrect configured password reports an error after one attempt", asyn
       f.mpCalls.filter((call) => call.url.includes("oauthcheckpwd")).length,
       1,
     );
-    assert.equal(f.desktop.passwordHash, null);
     assert.equal(
       f.desktop.error.message.includes("synthetic-incorrect"),
       false,
@@ -289,7 +315,7 @@ test("configured passwords and digests stay out of persisted MP sessions", async
     getCredentials: () => ({ username: "allowed", password }),
   });
   try {
-    await f.desktop.start();
+    await f.desktop.start({ username: "allowed" });
     await f.desktop.pending;
     const saved = await fs.readFile(sessionFile + ".mp", "utf8");
     assert.equal(saved.includes(password), false);
@@ -447,5 +473,217 @@ test("an authenticated MP session is saved privately and resumes SSO without ask
     first.desktop.cancel();
     second?.desktop.cancel();
     await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("MP QR login uses the OAuth code and MP state, then waits for an explicit mini program selection", async () => {
+  const f = fixture({
+    miniPrograms: [
+      { username: "only", nickname: "小程序", email: "private@example.com" },
+    ],
+    getCredentials: () => ({ username: "only" }),
+  });
+  f.owner.qrLogin = f.desktop;
+  const original = f.owner.jar;
+  try {
+    const qr = await f.owner.loginStart();
+    assert.equal(qr.mimeType, "image/jpeg");
+    await f.desktop.pending;
+    assert.equal(f.nativeCalls.length, 0);
+    const poll = f.mpCalls.find(({ url }) =>
+      url.startsWith("https://lp.open.weixin.qq.com/connect/l/qrconnect?"),
+    );
+    assert.equal(new URL(poll.url).searchParams.get("uuid"), "scan-uuid");
+    const exchange = f.mpCalls.find(
+      ({ url }) => url === MP + "/cgi-bin/oauthlogin?action=oauthlogin",
+    );
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(exchange.data)), {
+      code: "qr-code",
+      state: "mp-session",
+    });
+    const state = await f.owner.loginPoll();
+    assert.equal(state.status, "choose_account");
+    assert.equal(state.authenticated, false);
+    assert.deepEqual(state.accounts, [
+      { username: "only", name: "小程序", type: "mini_program" },
+    ]);
+    assert.equal(f.owner.jar, original);
+    assert.throws(() => f.desktop.select("official"), {
+      code: "INVALID_ACCOUNT",
+    });
+    f.desktop.select("only");
+    assert.throws(() => f.desktop.select("only"), {
+      code: "LOGIN_STATE_ERROR",
+    });
+    await f.desktop.pending;
+    assert.equal((await f.owner.loginPoll()).authenticated, true);
+    assert.equal(f.saves(), 1);
+  } finally {
+    f.desktop.cancel();
+  }
+});
+
+test("QR expiry, denial, protocol errors and no mini programs leave the current session intact", async () => {
+  for (const [wire, expected, code] of [
+    [402, "expired"],
+    [403, "rejected"],
+    [999, "failed", "QR_PROTOCOL_ERROR"],
+    [405, "failed", "NO_LOGIN_ACCOUNT"],
+  ]) {
+    const f = fixture({ qrStatuses: [wire], miniPrograms: [] });
+    try {
+      await f.desktop.start({ mode: "qr" });
+      await f.desktop.pending;
+      assert.equal(f.desktop.status, expected);
+      assert.equal(f.desktop.error?.code, code);
+      assert.equal(f.saves(), 0);
+    } finally {
+      f.desktop.cancel();
+    }
+  }
+});
+
+test("logout during QR polling discards late confirmations", async () => {
+  let confirm;
+  const f = fixture({
+    qrStatuses: [
+      new Promise((resolve) => {
+        confirm = resolve;
+      }),
+    ],
+  });
+  f.owner.qrLogin = f.desktop;
+  await f.owner.loginStart();
+  await f.owner.logout();
+  confirm(405);
+  await f.desktop.pending;
+  assert.equal((await f.owner.loginPoll()).status, "idle");
+  assert.equal(
+    f.mpCalls.some(({ url }) => url.includes("oauthlogin")),
+    false,
+  );
+});
+
+test("cached MP account never chooses the account on a fresh QR or desktop login", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-fresh-"));
+  const f = fixture({ sessionFile: path.join(dir, "session.json") });
+  try {
+    await f.desktop.start({ username: "allowed" });
+    await f.desktop.pending;
+    for (const mode of ["qr", "native"]) {
+      await f.desktop.start({ mode });
+      await f.desktop.pending;
+      assert.equal(f.desktop.status, "choose_account");
+      f.desktop.cancel();
+    }
+  } finally {
+    f.desktop.cancel();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a password bound to a different account stays out of verification requests", async () => {
+  const f = fixture({
+    needPassword: true,
+    getCredentials: () => ({ username: "other", password: "synthetic" }),
+  });
+  try {
+    await f.desktop.start({ username: "allowed" });
+    await f.desktop.pending;
+    assert.equal(f.desktop.status, "password_required");
+    assert.ok(f.desktop.poll().password_command);
+    assert.ok(!f.mpCalls.some(({ url }) => url.includes("oauthcheckpwd")));
+  } finally {
+    f.desktop.cancel();
+  }
+});
+
+test("a QR start tool preference matches only this scan's mini programs", async () => {
+  const f = fixture({ qrStatuses: [405, 405] });
+  f.owner.qrLogin = f.desktop;
+  const server = createServer(f.owner);
+  const caller = new Client({ name: "qr-preselection", version: "1" });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(st);
+    await caller.connect(ct);
+    const start = async (username) => {
+      const qr = await caller.callTool({
+        name: "wedata_login_start",
+        arguments: { username },
+      });
+      assert.equal(qr.content[0].type, "image");
+      await f.desktop.pending;
+      const result = await caller.callTool({
+        name: "wedata_login_poll",
+        arguments: {},
+      });
+      return JSON.parse(result.content[0].text);
+    };
+    const missing = await start("shop");
+    assert.equal(missing.status, "choose_account");
+    assert.equal(missing.authenticated, false);
+    assert.ok(!f.mpCalls.some(({ url }) => url.includes("action=oauthselect")));
+    const matched = await start("other");
+    assert.equal(matched.authenticated, true);
+    assert.equal(matched.selected_username, "other");
+    const selections = f.mpCalls.filter(({ url }) =>
+      url.includes("action=oauthselect"),
+    );
+    assert.deepEqual(
+      selections.map(({ data }) => new URLSearchParams(data).get("username")),
+      ["other"],
+    );
+  } finally {
+    f.desktop.cancel();
+    await caller.close();
+    await server.close();
+  }
+});
+
+test("MCP QR tools carry a scan through the account menu and the selected account's WeData handoff", async () => {
+  let confirm;
+  const confirmation = new Promise((resolve) => {
+    confirm = resolve;
+  });
+  const f = fixture({ qrStatuses: [404, confirmation] });
+  f.owner.qrLogin = f.desktop;
+  const server = createServer(f.owner);
+  const caller = new Client({ name: "qr-flow", version: "1" });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const call = (name, args = {}) => caller.callTool({ name, arguments: args });
+  const poll = async () =>
+    JSON.parse((await call("wedata_login_poll")).content[0].text);
+  const select = (username) =>
+    call("wedata_login_select_account", { username });
+  try {
+    await server.connect(serverTransport);
+    await caller.connect(clientTransport);
+    assert.equal((await call("wedata_login_start")).content[0].type, "image");
+    assert.equal((await poll()).status, "scanned");
+    assert.ok((await select("other")).isError);
+    confirm(405);
+    await f.desktop.pending;
+    assert.equal((await poll()).status, "choose_account");
+    assert.ok((await select("shop")).isError);
+    assert.equal((await select("other")).isError, undefined);
+    await f.desktop.pending;
+    const complete = await poll();
+    assert.equal(complete.authenticated, true);
+    assert.equal(complete.selected_username, "other");
+    const polls = f.mpCalls.filter(
+      ({ url }) => new URL(url).pathname === "/connect/l/qrconnect",
+    );
+    assert.equal(new URL(polls[1].url).searchParams.get("last"), "404");
+    const selected = f.mpCalls.find(({ url }) =>
+      url.includes("action=oauthselect"),
+    );
+    assert.equal(new URLSearchParams(selected.data).get("username"), "other");
+    assert.equal(f.saves(), 1);
+  } finally {
+    f.desktop.cancel();
+    await caller.close();
+    await server.close();
   }
 });

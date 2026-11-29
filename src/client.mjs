@@ -8,16 +8,6 @@ import { buildQuery, decodeRecords } from "./query.mjs";
 
 export const ORIGIN = "https://wedata.weixin.qq.com";
 const BASE = `${ORIGIN}/mp2`;
-const STATUSES = {
-  0: "waiting",
-  1: "confirmed",
-  2: "rejected",
-  3: "expired",
-  4: "scanned",
-  5: "failed",
-  6: "account_selected",
-};
-
 export class WeDataError extends Error {
   constructor(message, code = "UPSTREAM_ERROR") {
     super(message);
@@ -88,10 +78,7 @@ export class WeDataClient {
     return pending;
   }
 
-  async request(
-    endpoint,
-    { method = "GET", data, login = false, binary = false } = {},
-  ) {
+  async request(endpoint, { method = "GET", data } = {}) {
     const url = `${BASE}/cgi${endpoint}`;
     const cookies = await this.jar.getCookies(url);
     const token = cookies.find(
@@ -99,16 +86,16 @@ export class WeDataClient {
     )?.value;
     let response;
     try {
-      const payload = login ? data : await this.codec.encode(data ?? {});
+      const payload = await this.codec.encode(data ?? {});
       response = await this.http.request({
         url,
         method,
         headers: {
-          Referer: login ? `${BASE}/login` : `${BASE}/realtime-log/mini`,
+          Referer: `${BASE}/realtime-log/mini`,
           ...(token ? { swedatatoken: token } : {}),
         },
         ...(method === "GET" ? { params: payload } : { data: payload ?? {} }),
-        responseType: binary ? "arraybuffer" : "json",
+        responseType: "json",
       });
     } catch {
       // Axios errors contain the Cookie and request body; never return them to MCP.
@@ -122,15 +109,6 @@ export class WeDataClient {
       );
     if (response.status !== 200 && response.status !== 201)
       throw new WeDataError(`微信接口 HTTP ${response.status}`, "HTTP_ERROR");
-    if (binary) {
-      const declaredMime = String(response.headers["content-type"] || "").split(
-        ";",
-      )[0];
-      const mime = declaredMime === "image/jpg" ? "image/jpeg" : declaredMime;
-      if (!/^image\/(png|jpeg|gif|webp)$/.test(mime))
-        throw new WeDataError("登录二维码返回格式异常", "QR_ERROR");
-      return { data: Buffer.from(response.data), mimeType: mime };
-    }
     let result;
     try {
       result = await this.codec.decode(response.data);
@@ -153,30 +131,26 @@ export class WeDataClient {
     return result;
   }
 
-  async loginStart() {
+  async loginStart({ username } = {}) {
     this.desktop?.cancel();
     this.nativeDesktop?.cancel();
-    await this.nativeDesktop?.clearCheckpoint();
-    this.reset();
-    await this.request("/login/getuuid", { login: true });
-    return this.request("/login/getqrcode", {
-      login: true,
-      binary: true,
-      data: { size: 288, time: Date.now() },
-    });
+    if (!this.qrLogin) {
+      const { MpLogin } = await import("./native-login.mjs");
+      this.qrLogin = new MpLogin(this);
+    }
+    this.qrLogin.cancel();
+    this.activeLogin = this.qrLogin;
+    return this.qrLogin.start({ mode: "qr", username });
   }
 
   async loginPoll() {
-    const response = await this.request("/login/askResult", { login: true });
-    const status = response.data?.status;
-    if (!(status in STATUSES))
-      throw new WeDataError("扫码状态格式已变更", "LOGIN_PROTOCOL_ERROR");
-    if (status === 1) {
-      await this.request("/login/getticket", { login: true });
-      const accounts = await this.listAccounts();
-      return { status: "authenticated", authenticated: true, accounts };
-    }
-    return { status: STATUSES[status], authenticated: false };
+    return (
+      this.qrLogin?.poll() ?? {
+        mode: "qr",
+        status: "idle",
+        authenticated: false,
+      }
+    );
   }
 
   async listAccounts() {
@@ -190,7 +164,27 @@ export class WeDataClient {
 
   async authStatus() {
     try {
-      return { authenticated: true, accounts: await this.listAccounts() };
+      const { bizInfo, loginInfo } = await this.request(
+        "/login/getRegisterAppInfo",
+      );
+      const appid = loginInfo?.appid;
+      const username = bizInfo?.user_name;
+      if (!appid && !username)
+        throw new WeDataError(
+          "We分析未返回当前账号标识",
+          "AUTH_PROTOCOL_ERROR",
+        );
+      const switchable = await this.listAccounts();
+      return {
+        authenticated: true,
+        current_account: {
+          appid: appid ?? null,
+          username: username ?? null,
+          name: bizInfo?.nick_name ?? loginInfo?.appName ?? "",
+        },
+        switchable_accounts: switchable,
+        accounts: switchable,
+      };
     } catch (error) {
       if (error.code === "AUTH_REQUIRED")
         return { authenticated: false, status: "login_required" };
@@ -215,7 +209,10 @@ export class WeDataClient {
   async logout() {
     this.desktop?.cancel();
     this.nativeDesktop?.cancel();
-    await this.nativeDesktop?.clearCheckpoint();
+    this.qrLogin?.cancel();
+    this.activeLogin = null;
+    if (this.sessionFile)
+      await fs.rm(this.sessionFile + ".mp", { force: true });
     this.reset();
     if (this.sessionFile) await fs.rm(this.sessionFile, { force: true });
     return { authenticated: false };

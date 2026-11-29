@@ -68,7 +68,20 @@ test("MCP client discovers tool schemas, returns QR image and receives auth erro
   await client.connect(clientTransport);
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 10);
+    const select = tools.find(
+      (tool) => tool.name === "wedata_login_select_account",
+    );
+    assert.deepEqual(select.inputSchema.required, ["username"]);
+    const selectCall = () =>
+      client.callTool({
+        name: select.name,
+        arguments: { username: "offered" },
+      });
+    assert.equal(
+      JSON.parse((await selectCall()).content[0].text).code,
+      "LOGIN_STATE_ERROR",
+    );
     const query = tools.find((tool) => tool.name === "wedata_search_logs");
     assert.deepEqual(query.inputSchema.required.sort(), [
       "end_time",
@@ -80,6 +93,13 @@ test("MCP client discovers tool schemas, returns QR image and receives auth erro
       arguments: {},
     });
     assert.equal(qr.content[0].type, "image");
+    backend.activeLogin = {
+      select: (username) => ({ username, status: "logging_in" }),
+    };
+    assert.equal(
+      JSON.parse((await selectCall()).content[0].text).username,
+      "offered",
+    );
     const result = await client.callTool({
       name: "wedata_search_logs",
       arguments: { start_time: 10, end_time: 20 },

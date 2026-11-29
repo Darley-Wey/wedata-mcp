@@ -32,38 +32,6 @@ const encodedLog = Buffer.from(
   JSON.stringify([[100, ["synthetic log"], 2]]),
 ).toString("base64");
 
-test("independent QR authentication uses getuuid and getticket, then lists accounts", async () => {
-  const { client, calls } = setup((args) => {
-    if (args.url.includes("getqrcode"))
-      return {
-        status: 200,
-        headers: { "content-type": "image/jpg" },
-        data: Buffer.from("synthetic-image"),
-      };
-    if (args.url.endsWith("askResult")) return success({ data: { status: 1 } });
-    if (args.url.endsWith("getLoginList"))
-      return success({ list: [{ appid: "wx-test", nickname: "测试" }] });
-    return success({});
-  });
-  const qr = await client.loginStart();
-  assert.equal(qr.mimeType, "image/jpeg");
-  assert.equal(calls[0].url, `${ORIGIN}/mp2/cgi/login/getuuid`);
-  assert.deepEqual(calls[1].params.size, 288);
-  const state = await client.loginPoll();
-  assert.equal(state.authenticated, true);
-  assert.equal(state.accounts[0].name, "测试");
-  assert.ok(calls.some((call) => call.url.endsWith("getticket")));
-});
-
-test("only confirmation exchanges the login ticket", async () => {
-  const { client, calls } = setup(() => success({ data: { status: 4 } }));
-  assert.deepEqual(await client.loginPoll(), {
-    status: "scanned",
-    authenticated: false,
-  });
-  assert.equal(calls.length, 1);
-});
-
 test("search preserves all filters across pieces and marks output truncation", async () => {
   const { client, calls } = setup((args) => {
     const payload = JSON.parse(args.data.__query__);
@@ -115,8 +83,54 @@ test("session token header comes from the independent CookieJar", async () => {
     "s_wedatatoken=synthetic-token; Path=/mp2; Secure",
     `${ORIGIN}/mp2`,
   );
-  await client.authStatus();
+  await client.listAccounts();
   assert.equal(calls[0].headers.swedatatoken, "synthetic-token");
+});
+
+test("auth status reads the current account independently of the switch menu", async () => {
+  let menu = [{ appid: "wx-other", nickname: "其他小程序", appservicetype: 0 }];
+  const { client } = setup(({ url }) => {
+    if (url === ORIGIN + "/mp2/cgi/login/getRegisterAppInfo")
+      return success({
+        bizInfo: {
+          user_name: "gh_current",
+          nick_name: "当前小程序",
+          media_ticket: "private",
+        },
+        loginInfo: { appid: "wx-current", openid: "private" },
+      });
+    assert.equal(url, ORIGIN + "/mp2/cgi/login/getLoginList");
+    return success({ list: menu });
+  });
+  const current = {
+    appid: "wx-current",
+    username: "gh_current",
+    name: "当前小程序",
+  };
+  const other = { appid: "wx-other", name: "其他小程序", app_service_type: 0 };
+  assert.deepEqual(await client.authStatus(), {
+    authenticated: true,
+    current_account: current,
+    switchable_accounts: [other],
+    accounts: [other],
+  });
+  menu = [];
+  assert.deepEqual(await client.authStatus(), {
+    authenticated: true,
+    current_account: current,
+    switchable_accounts: [],
+    accounts: [],
+  });
+});
+
+test("auth status does not infer the current account from a switchable appid", async () => {
+  const { client, calls } = setup(() =>
+    success({ list: [{ appid: "wx-other" }] }),
+  );
+  await assert.rejects(() => client.authStatus(), {
+    code: "AUTH_PROTOCOL_ERROR",
+  });
+  assert.equal(calls.length, 1);
 });
 
 test("expired session and query state are explicit, and errors never expose secrets", async () => {

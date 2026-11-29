@@ -7,26 +7,23 @@
 需要 Node.js 22 或更高版本。
 
 ```sh
-cd /Users/darley/agent/wedata-mcp
+cd /Users/darley/Projects/wedata-mcp
 npm ci
 npm run login
 ```
 
-登录命令生成 `.local/login-qr.jpg`，用微信扫码，在手机上选择小程序账号并确认。登录成功后独立会话保存到 `.local/session.json`，文件权限为 `0600`。`.local/` 已加入 `.gitignore`。这个命令为方便后续 MCP 进程使用，会保留本地会话；可以用 `WEDATA_SESSION_FILE` 指定其他文件位置。
+登录命令会打印二维码图片的路径。已知小程序的 `username` 时，可运行 `npm run login -- gh_cda845019454`。扫码确认后会自动选中匹配的小程序。也可以在终端按序号或 `username` 选择。We分析鉴权通过后，会话默认保存到 `.local/session.json`，权限为 `0600`。可用 `WEDATA_SESSION_FILE` 指定路径。
 
-直接通过 MCP 登录时：调用 `wedata_login_start` 获取二维码，扫码后调用 `wedata_login_poll`，直到返回 `authenticated: true`。两次轮询至少间隔 1 秒。
+### 通过 MCP 扫码登录
+
+1. 调用 `wedata_login_start` 获取二维码。如果用户已指定小程序的 `username`，在本次调用中传入，例如 `{"username":"gh_cda845019454"}`。
+2. 用户用微信扫码确认后，调用 `wedata_login_poll` 检查进度。预选账号在本次授权列表中时，服务会自动选中并继续登录。
+3. 若返回 `choose_account`，从 `accounts` 读取可选小程序。用户已告知名称且能唯一匹配时，Agent 可直接用对应的 `username` 调用 `wedata_login_select_account`。目标缺失或名称有歧义时，再请用户确认。
+4. 继续轮询。若返回 `password_required`，按提示完成密码验证。返回 `authenticated: true` 后即可查询日志。若返回 `expired` 或 `rejected`，重新发起扫码即可。
 
 ### 桌面微信快捷登录
 
-账号密码可通过环境变量配置。MCP 服务和登录命令会自动读取项目根目录的 `.env`，已有的进程环境变量优先。先复制 [.env.example](.env.example) 为 `.env` 并填写：
-
-```dotenv
-WEDATA_USERNAME=gh_cda845019454
-WEDATA_PASSWORD="填写对应账号的官网密码"
-WEDATA_SESSION_FILE=/Users/darley/agent/wedata-mcp/.local/session.json
-```
-
-`WEDATA_USERNAME` 是登录账号列表中的 `username`（如 `gh_…`），用于自动选择账号；显式传入的 CLI 账号或 MCP `username` 参数优先。`WEDATA_PASSWORD` 在纯 HTTP 模式下用于官网要求的密码验证，未配置或为空时继续使用本机终端验证。配置后运行 `npm run login:desktop` 即可，桌面微信的登录确认仍需完成。密码按官网规则处理，保留空格、不裁剪空白；不会写入会话缓存、日志或 MCP 工具参数。`.env` 已加入 `.gitignore`。
+MCP 服务和登录命令自动读取项目根目录的 `.env`，进程环境变量优先。可复制 [.env.example](.env.example) 配置会话位置和可选的密码。扫码和桌面登录均从本次微信授权的账号列表选择小程序。旧配置中的 `WEDATA_USERNAME` 仅限定 `WEDATA_PASSWORD` 适用的账号。选择其他小程序后，若官网要求密码，可在本机终端输入该账号的密码。
 
 默认使用纯 HTTP：和本机桌面微信通信，完成两次不同回调的登录检查，使用第二次票据发起授权；在微信确认后，获取公众号账号列表并登录所选小程序。随后访问官方的数据登录入口，获取并验证 We分析会话，再替换 MCP 当前会话。整个过程不启动浏览器。失败或取消会保留当前 We分析会话。
 
@@ -34,17 +31,17 @@ WEDATA_SESSION_FILE=/Users/darley/agent/wedata-mcp/.local/session.json
 npm run login:desktop
 ```
 
-有多个小程序时，在终端选择账号。也可以预选账号，减少一次选择：
+桌面登录时可在终端选择小程序，也可以在命令中显式指定账号。
 
 ```sh
 npm run login:desktop -- gh_cda845019454
 ```
 
-MCP 客户端调用 `wedata_desktop_login_start`，`mode` 默认为 `native`，可传可选的 `username` 预选账号。随后调用 `wedata_desktop_login_poll` 检查进度；返回 `choose_account` 时，通过 `wedata_desktop_login_select_account` 传入列表中的 `username`。仅有一个小程序时自动选择。这里的 `username` 是公众号后台的账号标识，和 `wedata_select_account` 使用的 `appid` 不同。
+MCP 客户端调用 `wedata_desktop_login_start`，默认使用 `native` 模式。可以显式传入 `username`。省略时，通过 `wedata_desktop_login_poll` 获取 `choose_account` 列表，再调用 `wedata_login_select_account`。原有的 `wedata_desktop_login_select_account` 也可以用于桌面登录。
 
 未配置 `WEDATA_PASSWORD` 时，若官网要求账号密码验证，进度会返回 `password_required` 和 `password_command`。在本机另一个终端运行该命令，输入既有的公众号账号密码，输入不回显。辅助命令按官方规则在内存中计算密码摘要，通过权限为 `0600` 的临时本地 Unix socket 交给当前登录会话，再提交官网的 `oauthcheckpwd` 接口。密码及其摘要不会写入会话文件、日志或 MCP 工具参数。验证后继续完成数据鉴权；若官网要求验证码、设置密码或邮箱，使用下述浏览器备用方式完成官方验证。
 
-公众号已经成功登录的阶段会话保存在 `WEDATA_SESSION_FILE` 后缀 `.mp` 文件中，权限为 `0600`。同一账号后续登录可先恢复该会话，继续数据鉴权，减少重复授权和密码验证。未设置会话文件时不持久化此阶段。退出登录或开始新的扫码登录会清除阶段会话。首次纯 HTTP 授权需要 Node.js 服务所在电脑登录桌面微信，桌面确认最多等待 3 分钟，完整新登录流程最多等待 5 分钟。
+配置会话文件时，公众平台阶段的会话保存到同路径的 `.mp` 文件，权限为 `0600`。只有桌面纯 HTTP 登录显式指定同一 `username` 时才尝试恢复它。扫码始终发起新的微信授权。新登录通过 We分析鉴权后才替换当前 We分析会话，退出登录会清除两份会话文件。桌面授权确认最多等待 3 分钟，扫码和桌面新登录的时限均为 5 分钟。
 
 ### 浏览器备用登录
 
@@ -57,7 +54,7 @@ MCP 调用 `wedata_desktop_login_start` 时传 `mode: "browser"`。此方式打�
 默认使用已安装的 Microsoft Edge，也可通过 `WEDATA_BROWSER_CHANNEL=chrome` 使用已安装的 Chrome。若浏览器询问本地网络访问，请按需允许官方页面连接桌面微信。浏览器方式使用临时上下文，不读取个人浏览器配置或 Cookie，不关闭用户原有的浏览器窗口。
 
 ```sh
-WEDATA_SESSION_FILE=/Users/darley/agent/wedata-mcp/.local/session.json npm start
+WEDATA_SESSION_FILE=/Users/darley/Projects/wedata-mcp/.local/session.json npm start
 ```
 
 服务使用 stdio 传输，标准输出只承载 MCP 协议消息。未设置 `WEDATA_SESSION_FILE` 时会话仅在内存中，重启后需要重新扫码。会话过期会返回 `AUTH_REQUIRED`，可重新登录。这里使用 We分析网站的会话鉴权，不能用小程序 AppSecret/access_token 替代。
@@ -71,10 +68,10 @@ Codex 的 TOML 配置对应为：
 ```toml
 [mcp_servers.wedata]
 command = "/Users/darley/.nvm/versions/node/v22.19.0/bin/node"
-args = ["/Users/darley/agent/wedata-mcp/src/server.mjs"]
+args = ["/Users/darley/Projects/wedata-mcp/src/server.mjs"]
 
 [mcp_servers.wedata.env]
-WEDATA_SESSION_FILE = "/Users/darley/agent/wedata-mcp/.local/session.json"
+WEDATA_SESSION_FILE = "/Users/darley/Projects/wedata-mcp/.local/session.json"
 ```
 
 ## 工具
@@ -84,12 +81,15 @@ WEDATA_SESSION_FILE = "/Users/darley/agent/wedata-mcp/.local/session.json"
 | `wedata_desktop_login_start` | 发起桌面微信快捷登录，默认 `mode: native`，可预选 `username` |
 | `wedata_desktop_login_poll` | 检查快捷登录、账号选择及数据入口鉴权进度 |
 | `wedata_desktop_login_select_account` | 通过本次账号列表的 `username` 选择账号 |
-| `wedata_login_start` | 创建独立登录二维码，替换本服务自己的会话 |
-| `wedata_login_poll` | 检查扫码状态，确认后取得登录票据 |
-| `wedata_auth_status` | 检查会话，列出可登录账号 |
-| `wedata_select_account` | 通过账号列表中的 `appid` 切换本服务账号 |
+| `wedata_login_start` | 获取公众平台的微信 OAuth 二维码，可预选 `username` |
+| `wedata_login_poll` | 检查扫码进度，手机确认后列出本次可选的小程序 |
+| `wedata_login_select_account` | 扫码或桌面确认后，用本次列表中的 `username` 选择要登录的小程序 |
+| `wedata_auth_status` | 查询会话是否有效、当前小程序和可切换的小程序 |
+| `wedata_select_account` | 通过 `switchable_accounts` 中的 `appid` 切换已登录的 We分析会话 |
 | `wedata_search_logs` | 查询日志，解码 Base64 消息并读取远程分片 |
 | `wedata_logout` | 清除本服务会话及指定的本地会话文件 |
+
+`wedata_auth_status` 返回 `authenticated: true` 时，`current_account` 是当前日志查询使用的小程序，包含 `appid`、`username` 和 `name`。`switchable_accounts` 对应 We分析网页的切换账号菜单，列表为空时仍可处于登录状态。旧字段 `accounts` 保留为 `switchable_accounts` 的别名。登录阶段由 `wedata_login_poll` 返回的 `choose_account` 列表来自微信公众平台，用于选择本次要登录的小程序。
 
 日志查询示例：
 
@@ -112,13 +112,13 @@ WEDATA_SESSION_FILE = "/Users/darley/agent/wedata-mcp/.local/session.json"
 
 ## 接口实现
 
-登录流程来自当前网站的 `login.42bf70b7.js`：
+扫码和桌面快捷登录共用公众平台的小程序选择和数据鉴权流程。
 
-1. `GET /mp2/cgi/login/getuuid`
-2. `GET /mp2/cgi/login/getqrcode`
-3. `GET /mp2/cgi/login/askResult`
-4. 手机确认后：`GET /mp2/cgi/login/getticket`
-5. `GET /mp2/cgi/login/getLoginList`
+1. 向公众平台 `POST /cgi-bin/bizlogin?action=startlogin` 建立本次登录会话。
+2. 扫码时，通过微信开放平台 `/connect/qrconnect` 获取公众平台授权二维码，通过 `/connect/l/qrconnect` 等待手机确认。
+3. 将授权码和本次公众平台会话的 `uuid` 分别作为 `code`、`state` 提交至 `POST /cgi-bin/oauthlogin?action=oauthlogin`，从 `wxa_list.list` 读取可选小程序。
+4. 将所选 `username` 提交至 `POST /cgi-bin/oauthlogin?action=oauthselect`，按需完成密码验证，再调用 `bizlogin?action=login`，经公众平台数据入口登录 We分析。
+5. We分析的 `GET /mp2/cgi/login/getRegisterAppInfo` 返回当前账号，AppID 来自 `loginInfo.appid`，原始 ID 和名称来自 `bizInfo.user_name`、`bizInfo.nick_name`。`GET /mp2/cgi/login/getLoginList` 返回切换账号菜单。
 
 查询通过 `POST /mp2/cgi/realtimelog/mini/search`，直接发送页面同样的参数。请求和响应使用腾讯发布的 `chaos-crypto.js` 编解码；它在独立 JavaScript 上下文中执行，不提供文件、进程、浏览器或网络 API，内存缓存 5 小时后重新加载。账号切换使用 `/login/changeLoginAccount`。网络失败不会将 Axios 的 Cookie 和请求体返回给 MCP 客户端。
 
