@@ -242,3 +242,49 @@ test("session persistence, candidate creation, and adoptSession rollback work cl
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+for (const removalFails of [false, true]) {
+  test(`failed adoption rollback prevents loading the candidate (removal fails: ${removalFails})`, async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-rollback-"));
+    const sessionFile = path.join(directory, "session.json");
+    const rm = fs.rm;
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const transport = new WeDataTransport({ sessionFile });
+    const previous = transport.jar;
+    await previous.setCookie("session=prior; Path=/; Secure", WEDATA_ORIGIN);
+    await transport.save();
+    const candidate = new CookieJar();
+    await candidate.setCookie("session=discarded; Path=/; Secure", WEDATA_ORIGIN);
+
+    if (removalFails) {
+      t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+        if (args[0] === sessionFile) throw new Error("cannot remove session file");
+        return rm(...args);
+      });
+    }
+    let isCurrent = true;
+    let load: Promise<void> | undefined;
+    const rollbackError = new Error("cannot save restored session");
+    const save = transport.save.bind(transport);
+    transport.save = async () => {
+      if (!isCurrent) throw rollbackError;
+      await save();
+      isCurrent = false;
+      load = transport.load();
+    };
+
+    await assert.rejects(transport.adoptSession(candidate, {
+      isCurrent: () => isCurrent,
+      onCommit: () => assert.fail("superseded candidate was committed"),
+    }), (error) => error === rollbackError);
+    await load;
+    await transport.load();
+    assert.equal(transport.jar, previous);
+    if (!removalFails) {
+      const fresh = new WeDataTransport({ sessionFile });
+      await fresh.load();
+      assert.equal(await fresh.jar.getCookieString(WEDATA_ORIGIN), "");
+    }
+  });
+}

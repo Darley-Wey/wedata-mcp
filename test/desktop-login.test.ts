@@ -30,6 +30,7 @@ function deferred() {
 
 interface RawMiniProgram {
   username: string;
+  appid?: string;
   nickname?: string;
   email?: string;
   acct_type?: number;
@@ -41,7 +42,9 @@ function fixture({
   setEmail = false,
   selectRet = 0,
   verified = true,
-  verifiedUsername = undefined as string | undefined,
+  verifiedUsername = undefined as string | null | undefined,
+  verifiedAppid = undefined as string | undefined,
+  beforeHomepage = undefined as ((signal: AbortSignal) => Promise<void>) | undefined,
   timeout = 300000,
   handoffGate = null as Promise<void> | null,
   sessionFile = null as string | null,
@@ -50,6 +53,7 @@ function fixture({
   miniPrograms = [
     {
       username: "allowed",
+      appid: "wx-allowed",
       nickname: "测试小程序",
       email: "synthetic@example.com",
       acct_type: 3,
@@ -182,6 +186,7 @@ function fixture({
           );
         }
         if (url.pathname === "/wxamp/index/index") {
+          await beforeHomepage?.(args.signal!);
           return respond({
             status: 200,
             headers: {},
@@ -219,8 +224,8 @@ function fixture({
         ? {
             authenticated: true,
             current_account: {
-              appid: `wx-${verifiedUsername ?? selectedUsername}`,
-              username: verifiedUsername ?? selectedUsername,
+              appid: verifiedAppid ?? `wx-${verifiedUsername ?? selectedUsername}`,
+              username: verifiedUsername === undefined ? selectedUsername : verifiedUsername,
               name: miniPrograms.find(({ username }) => username === selectedUsername)?.nickname ?? "",
             },
             switchable_accounts: [
@@ -569,15 +574,16 @@ test("an authenticated MP session is saved privately and resumes SSO without ask
     path.join(os.tmpdir(), "wedata-native-test-"),
   );
   const sessionFile = path.join(directory, "session.json");
-  const first = fixture({ sessionFile });
+  const first = fixture({ sessionFile, verifiedUsername: null });
   let second: ReturnType<typeof fixture> | undefined;
   try {
     await first.auth.startDesktopLogin({ username: "allowed" });
     await first.desktop.pending;
+    assert.equal(first.auth.pollLogin().current_account?.appid, "wx-allowed");
     assert.equal((await fs.stat(`${sessionFile}.mp`)).mode & 0o777, 0o600);
     first.auth.dispose();
 
-    second = fixture({ sessionFile });
+    second = fixture({ sessionFile, verifiedUsername: null });
     await second.auth.startDesktopLogin({ username: "allowed" });
     await second.desktop.pending;
     assert.equal(second.nativeCalls.length, 0);
@@ -823,13 +829,22 @@ test("AuthManager rejects concurrent desktop login with LOGIN_BUSY and allows QR
 });
 
 test("a verified session for a different account is never adopted", async (t) => {
-  const f = fixture({ verifiedUsername: "other" });
+  const f = fixture({ verifiedUsername: "other", verifiedAppid: "wx-allowed" });
   t.after(() => f.auth.dispose());
   const previous = f.transport.jar;
   await f.auth.startDesktopLogin({ username: "allowed" });
   await f.desktop.pending;
   assert.throws(() => f.auth.pollLogin(), { code: "WEDATA_SSO_FAILED" });
   assert.equal(f.transport.jar, previous);
+  assert.equal(f.saves(), 0);
+});
+
+test("a different appid cannot substitute for a missing WeData username", async (t) => {
+  const f = fixture({ verifiedUsername: null, verifiedAppid: "wx-other" });
+  t.after(() => f.auth.dispose());
+  await f.auth.startDesktopLogin({ username: "allowed" });
+  await f.desktop.pending;
+  assert.throws(() => f.auth.pollLogin(), { code: "WEDATA_SSO_FAILED" });
   assert.equal(f.saves(), 0);
 });
 
@@ -873,6 +888,48 @@ test("a cancelled checkpoint miss does not start requests on the replacement att
   assert.equal(f.mpCalls.length, requestCount);
   assert.equal(f.auth.pollLogin().status, "choose_account");
 });
+
+for (const rejectsOnAbort of [false, true]) {
+  test(`checkpoint startup preserves its timeout (rejects on abort: ${rejectsOnAbort})`, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-start-timeout-"));
+    const sessionFile = path.join(dir, "session.json");
+    const first = fixture({ sessionFile });
+    const reached = deferred();
+    const release = deferred();
+    const resumed = fixture({
+      sessionFile,
+      timeout: 1000,
+      beforeHomepage: async (signal) => {
+        reached.resolve();
+        if (!rejectsOnAbort) return release.promise;
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      },
+    });
+    t.after(async () => {
+      release.resolve();
+      first.auth.dispose();
+      resumed.auth.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    await first.auth.startDesktopLogin({ username: "allowed" });
+    await first.desktop.pending;
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const startup = resumed.auth.startDesktopLogin({ username: "allowed" });
+    const rejected = assert.rejects(startup, (error) =>
+      error instanceof WeDataError && error.code === "DESKTOP_LOGIN_TIMEOUT" &&
+      error === resumed.desktop.error,
+    );
+    await reached.promise;
+    t.mock.timers.tick(1000);
+    release.resolve();
+    await rejected;
+    assert.throws(() => resumed.auth.pollLogin(), { code: "DESKTOP_LOGIN_TIMEOUT" });
+    assert.equal(resumed.saves(), 0);
+  });
+}
 
 test("checkpoint resume keeps the deadline active during handoff", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-resume-timeout-"));

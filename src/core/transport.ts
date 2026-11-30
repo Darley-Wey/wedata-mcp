@@ -117,6 +117,7 @@ export class WeDataTransport {
 
   private readonly store: CookieJarStore;
   private readonly queue = new SerialQueue();
+  private sessionLoadBlocked = false;
 
   constructor({
     sessionFile = null,
@@ -150,20 +151,25 @@ export class WeDataTransport {
   }
 
   async load(): Promise<void> {
-    const loaded = await this.store.load();
-    if (loaded) {
-      this.reset(loaded);
-    }
+    await this.queue.run(async () => {
+      if (this.sessionLoadBlocked) return;
+      const loaded = await this.store.load();
+      if (loaded) {
+        this.reset(loaded);
+      }
+    });
   }
 
   async save(): Promise<void> {
     await this.store.save(this.jar);
+    this.sessionLoadBlocked = false;
   }
 
   async clearSession(): Promise<void> {
     await this.queue.run(async () => {
       this.reset();
       await this.store.clear();
+      this.sessionLoadBlocked = false;
     });
   }
 
@@ -186,7 +192,18 @@ export class WeDataTransport {
       }
       if (attempt && !attempt.isCurrent()) {
         this.reset(previous);
-        await this.save();
+        try {
+          await this.save();
+        } catch (error) {
+          this.sessionLoadBlocked = true;
+          try {
+            await this.store.clear();
+            this.sessionLoadBlocked = false;
+          } catch {
+            // The stale file may remain; this transport must ignore it.
+          }
+          throw error;
+        }
         return;
       }
       attempt?.onCommit();

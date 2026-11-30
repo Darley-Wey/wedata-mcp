@@ -50,6 +50,7 @@ const TERMINAL_OR_IDLE_STATUSES = new Set<LoginStatus>([
 
 interface RawMpAccount {
   username: string;
+  appid?: string;
   nickname?: string;
   nick_name?: string;
   name?: string;
@@ -62,6 +63,7 @@ interface MpCheckpoint {
   jar: SerializedCookieJar;
   homeUrl: string;
   username: string;
+  appid?: string;
 }
 
 interface MpJsonResponse {
@@ -219,9 +221,9 @@ export class MpLoginService {
     }
   }
 
-  cancel(): void {
+  cancel(reason?: WeDataError): void {
     this.generation++;
-    this.controller?.abort();
+    this.controller?.abort(reason);
     this.controller = null;
     this.clearExpiration();
     this.agent?.destroy();
@@ -429,11 +431,18 @@ export class MpLoginService {
     this.cancel();
     const generation = this.generation;
     this._status = "starting";
+    const controller = new AbortController();
+    this.controller = controller;
     try {
       return await this.initialize(options, generation);
     } catch (error) {
       if (generation === this.generation) {
         this.cancel();
+      } else if (options.mode === "desktop") {
+        const reason: unknown = controller.signal.reason;
+        throw reason instanceof WeDataError
+          ? reason
+          : new WeDataError("登录已取消", "LOGIN_CANCELLED");
       }
       throw error;
     }
@@ -444,20 +453,21 @@ export class MpLoginService {
     generation: number,
   ): Promise<BinaryResponse | LoginState> {
     this._mode = mode;
-    this.controller = new AbortController();
     this.jar = new CookieJar();
     this.mp = this.createMpClient(this.jar);
 
     this.expiration = setTimeout(() => {
-      this.cancel();
+      const error =
+        mode === "desktop"
+          ? new WeDataError(
+              "快捷登录会话已超时，请重新开始",
+              "DESKTOP_LOGIN_TIMEOUT",
+            )
+          : null;
+      this.cancel(error ?? undefined);
       this._mode = mode;
       this._status = mode === "qr" ? "expired" : "failed";
-      if (mode !== "qr") {
-        this._error = new WeDataError(
-          "快捷登录会话已超时，请重新开始",
-          "DESKTOP_LOGIN_TIMEOUT",
-        );
-      }
+      this._error = error;
     }, this.timeout);
     this.expiration.unref?.();
 
@@ -733,13 +743,14 @@ export class MpLoginService {
     generation: number,
   ): Promise<void> {
     if (!this.checkpointStore.filePath || !this.selectedAccount) return;
-    const selectedUsername = this.selectedAccount.username;
+    const { username, appid } = this.selectedAccount;
     await this.queue.run(async () => {
       this.ensureCurrent(generation);
       await this.checkpointStore.write({
         jar: await this.jar.serialize(),
         homeUrl: trustedUrl(homeUrl),
-        username: selectedUsername,
+        username,
+        ...(appid ? { appid } : {}),
       });
     });
   }
@@ -769,7 +780,10 @@ export class MpLoginService {
       await this.clearCheckpoint();
       return false;
     }
-    this.selectedAccount = { username: saved.username };
+    this.selectedAccount = {
+      username: saved.username,
+      ...(saved.appid ? { appid: saved.appid } : {}),
+    };
     this.trace("resumed_mp_session", { path: new URL(this.home.url).pathname });
     return true;
   }
@@ -853,7 +867,11 @@ export class MpLoginService {
     }
 
     this.ensureCurrent(generation);
-    if (auth.current_account.username !== this.selectedAccount?.username) {
+    const { username, appid } = auth.current_account;
+    const matchesSelectedAccount = username
+      ? username === this.selectedAccount?.username
+      : Boolean(appid && appid === this.selectedAccount?.appid);
+    if (!matchesSelectedAccount) {
       throw new WeDataError(
         "We分析鉴权账号与所选小程序不一致",
         "WEDATA_SSO_FAILED",
