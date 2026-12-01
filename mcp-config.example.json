@@ -2,7 +2,7 @@
   "mcpServers": {
     "wedata": {
       "command": "/Users/darley/.nvm/versions/node/v22.19.0/bin/node",
-      "args": ["/Users/darley/Projects/wedata-mcp/src/server.mjs"],
+      "args": ["/Users/darley/Projects/wedata-mcp/dist/index.js"],
       "env": {
         "WEDATA_SESSION_FILE": "/Users/darley/Projects/wedata-mcp/.local/session.json"
       }
