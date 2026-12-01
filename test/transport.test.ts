@@ -7,7 +7,7 @@ import { CookieJar } from "tough-cookie";
 import type { WeDataCodecLike } from "../src/core/codec.js";
 import { WEDATA_ORIGIN } from "../src/core/constants.js";
 import { WeDataError, toPublicErrorPayload } from "../src/core/errors.js";
-import { CookieJarStore } from "../src/core/session-store.js";
+import { CookieJarStore, type WriteOptions } from "../src/core/session-store.js";
 import {
   WeDataTransport,
   type HttpRequestConfig,
@@ -280,19 +280,20 @@ for (const removalFails of [false, true]) {
     t.mock.method(CookieJarStore.prototype, "save", async function (
       this: CookieJarStore,
       jar: CookieJar,
+      options?: WriteOptions,
     ) {
       if (jar === previous) throw rollbackError;
       if (request) {
         await delayedSave;
-        await save.call(this, jar);
-        return;
+        return await save.call(this, jar, options);
       }
-      await save.call(this, jar);
+      const committed = await save.call(this, jar, options);
       request = transport.requestJson("/login/getLoginList");
       // Let the response reach its save path while adoption owns the queue.
       await new Promise<void>((resolve) => setImmediate(resolve));
       isCurrent = false;
       load = transport.load();
+      return committed;
     });
 
     try {
@@ -314,3 +315,60 @@ for (const removalFails of [false, true]) {
     }
   });
 }
+
+test("superseded adoptSession discards staged temp file without touching authoritative session file", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "wedata-stage-"));
+  const sessionFile = path.join(directory, "session.json");
+  const { writeFile } = fs;
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  const { transport } = createTransport(() => ({
+    status: 200,
+    headers: {},
+    data: { ret: 0 },
+  }), sessionFile);
+  const previous = transport.jar;
+  await previous.setCookie("session=prior; Path=/; Secure", WEDATA_ORIGIN);
+  await transport.save();
+
+  const candidate = new CookieJar();
+  await candidate.setCookie("session=expired; Path=/; Secure", WEDATA_ORIGIN);
+
+  let stagingStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    stagingStarted = resolve;
+  });
+  let releaseStaging!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseStaging = resolve;
+  });
+
+  t.mock.method(fs, "writeFile", async (...args: Parameters<typeof writeFile>) => {
+    if (typeof args[0] === "string" && args[0].startsWith(`${sessionFile}.`)) {
+      stagingStarted();
+      await gate;
+    }
+    return writeFile(...args);
+  });
+
+  let isCurrent = true;
+  const adoption = transport.adoptSession(candidate, {
+    isCurrent: () => isCurrent,
+    onCommit: () => assert.fail("superseded candidate must not commit"),
+  });
+
+  await started;
+  isCurrent = false;
+  releaseStaging();
+  await adoption;
+
+  assert.equal(transport.jar, previous);
+  const files = await fs.readdir(directory);
+  assert.deepEqual(files, ["session.json"]);
+  const fresh = new WeDataTransport({ sessionFile });
+  await fresh.load();
+  assert.equal(
+    await fresh.jar.getCookieString(WEDATA_ORIGIN),
+    "session=prior",
+  );
+});

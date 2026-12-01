@@ -9,7 +9,7 @@ import {
 } from "./constants.js";
 import { WeDataError } from "./errors.js";
 import { SerialQueue } from "./mutex.js";
-import { CookieJarStore } from "./session-store.js";
+import { CookieJarStore, type WriteOptions } from "./session-store.js";
 import { trustedUrl } from "./url.js";
 
 const AUTH_STATUS_CODES = new Set([301, 302, 303, 307, 308, 401]);
@@ -162,9 +162,15 @@ export class WeDataTransport {
     });
   }
 
-  async save(): Promise<void> {
-    await this.store.save(this.jar);
-    this.sessionLoadBlocked = false;
+  async save(
+    jar: CookieJar = this.jar,
+    options?: WriteOptions,
+  ): Promise<boolean> {
+    const committed = await this.store.save(jar, options);
+    if (committed) {
+      this.sessionLoadBlocked = false;
+    }
+    return committed;
   }
 
   async clearSession(): Promise<void> {
@@ -182,16 +188,18 @@ export class WeDataTransport {
     await this.queue.run(async () => {
       if (attempt && !attempt.isCurrent()) return;
       const previous = this.jar;
+      let committed: boolean;
       try {
-        this.reset(jar);
-        await this.save();
+        committed = await this.save(jar, {
+          shouldCommit: attempt ? () => attempt.isCurrent() : undefined,
+        });
       } catch {
-        this.reset(previous);
         throw new WeDataError(
           "保存新会话失败，原会话已保留",
           "SESSION_SAVE_ERROR",
         );
       }
+      if (!committed) return;
       if (attempt && !attempt.isCurrent()) {
         this.reset(previous);
         try {
@@ -208,6 +216,8 @@ export class WeDataTransport {
         }
         return;
       }
+      this.reset(jar);
+      this.sessionLoadBlocked = false;
       attempt?.onCommit();
     });
   }

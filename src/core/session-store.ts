@@ -1,7 +1,14 @@
+import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CookieJar, type SerializedCookieJar } from "tough-cookie";
 import { WeDataError, type WeDataErrorCode } from "./errors.js";
+
+export interface WriteOptions {
+  shouldCommit?: () => boolean;
+}
+
+let tempFileCounter = 0;
 
 export class JsonFileStore<T> {
   readonly filePath: string | null;
@@ -31,19 +38,27 @@ export class JsonFileStore<T> {
     }
   }
 
-  async write(value: T): Promise<void> {
-    if (!this.filePath) return;
+  async write(value: T, options?: WriteOptions): Promise<boolean> {
+    const canCommit = options?.shouldCommit ?? (() => true);
+    if (!this.filePath) {
+      return canCommit();
+    }
     await fs.mkdir(path.dirname(this.filePath), {
       recursive: true,
       mode: 0o700,
     });
-    const temporary = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    const temporary = `${this.filePath}.${process.pid}.${Date.now()}.${++tempFileCounter}.tmp`;
     try {
       await fs.writeFile(temporary, JSON.stringify(value), {
         mode: 0o600,
       });
       await fs.chmod(temporary, 0o600);
-      await fs.rename(temporary, this.filePath);
+      if (!canCommit()) {
+        await fs.rm(temporary, { force: true }).catch(() => {});
+        return false;
+      }
+      renameSync(temporary, this.filePath);
+      return true;
     } catch (error) {
       await fs.rm(temporary, { force: true }).catch(() => {});
       throw error;
@@ -79,8 +94,16 @@ export class CookieJarStore {
     }
   }
 
-  async save(jar: CookieJar): Promise<void> {
-    await this.store.write(await jar.serialize());
+  async save(jar: CookieJar, options?: WriteOptions): Promise<boolean> {
+    const canCommit = options?.shouldCommit ?? (() => true);
+    if (!this.filePath) {
+      return canCommit();
+    }
+    const serialized = await jar.serialize();
+    if (!canCommit()) {
+      return false;
+    }
+    return this.store.write(serialized, options);
   }
 
   async clear(): Promise<void> {

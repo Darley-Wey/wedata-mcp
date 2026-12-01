@@ -70,9 +70,10 @@ function fixture({
   let selectedUsername = "allowed";
 
   const originalSave = transport.save.bind(transport);
-  transport.save = async () => {
-    saves++;
-    await originalSave();
+  transport.save = async (...args) => {
+    const committed = await originalSave(...args);
+    if (committed) saves++;
+    return committed;
   };
 
   const auth = new AuthManager(transport, new SerialQueue(), {
@@ -979,16 +980,26 @@ for (const stage of ["queued", "saving", "uninterrupted"] as const) {
         reached.resolve();
         return pending;
       };
+    } else if (stage === "saving") {
+      const { writeFile } = fs;
+      t.mock.method(fs, "writeFile", async (...args: Parameters<typeof writeFile>) => {
+        if (typeof args[0] === "string" && args[0].startsWith(`${sessionFile}.`)) {
+          reached.resolve();
+          await gate.promise;
+        }
+        return writeFile(...args);
+      });
     } else {
       const save = f.transport.save.bind(f.transport);
       let first = true;
-      f.transport.save = async () => {
-        await save();
+      f.transport.save = async (...args) => {
+        const committed = await save(...args);
         if (first) {
           first = false;
           reached.resolve();
           await gate.promise;
         }
+        return committed;
       };
     }
 
@@ -1013,7 +1024,9 @@ for (const stage of ["queued", "saving", "uninterrupted"] as const) {
       assert.throws(() => f.auth.pollLogin(), { code: "DESKTOP_LOGIN_TIMEOUT" });
       assert.equal(f.transport.jar, previous);
       assert.deepEqual(cookieNames, ["prior"]);
-      assert.equal(f.saves(), stage === "queued" ? 1 : 3);
+      assert.equal(f.saves(), 1);
+      const files = await fs.readdir(dir);
+      assert.equal(files.some((name) => name.endsWith(".tmp")), false);
     }
   });
 }
