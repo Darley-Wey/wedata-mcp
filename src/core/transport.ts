@@ -117,6 +117,7 @@ export class WeDataTransport {
 
   private readonly store: CookieJarStore;
   private readonly queue = new SerialQueue();
+  private sessionGeneration = 0;
   private sessionLoadBlocked = false;
 
   constructor({
@@ -132,6 +133,7 @@ export class WeDataTransport {
   }
 
   reset(jar: CookieJar = new CookieJar()): void {
+    this.sessionGeneration += 1;
     this.jar = jar;
     this.http = this.httpFactory
       ? this.httpFactory(jar)
@@ -242,6 +244,7 @@ export class WeDataTransport {
     params?: Record<string, unknown>,
     data?: unknown,
   ): Promise<HttpResponse<T>> {
+    const generation = this.sessionGeneration;
     let response: HttpResponse<T>;
     try {
       response = await this.http.request<T>({
@@ -256,7 +259,10 @@ export class WeDataTransport {
       // Axios errors contain the Cookie and request body; never return them to MCP.
       throw new WeDataError("微信接口请求失败或超时", "NETWORK_ERROR");
     }
-    await this.save();
+    await this.queue.run(async () => {
+      // A response from a replaced session must not write or unblock loading.
+      if (generation === this.sessionGeneration) await this.save();
+    });
     if (AUTH_STATUS_CODES.has(response.status)) {
       throw new WeDataError(
         "未登录或会话已过期，请重新扫码登录",

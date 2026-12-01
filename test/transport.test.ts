@@ -7,6 +7,7 @@ import { CookieJar } from "tough-cookie";
 import type { WeDataCodecLike } from "../src/core/codec.js";
 import { WEDATA_ORIGIN } from "../src/core/constants.js";
 import { WeDataError, toPublicErrorPayload } from "../src/core/errors.js";
+import { CookieJarStore } from "../src/core/session-store.js";
 import {
   WeDataTransport,
   type HttpRequestConfig,
@@ -250,7 +251,11 @@ for (const removalFails of [false, true]) {
     const rm = fs.rm;
     t.after(() => rm(directory, { recursive: true, force: true }));
 
-    const transport = new WeDataTransport({ sessionFile });
+    const { transport } = createTransport(() => ({
+      status: 200,
+      headers: {},
+      data: { ret: 0 },
+    }), sessionFile);
     const previous = transport.jar;
     await previous.setCookie("session=prior; Path=/; Secure", WEDATA_ORIGIN);
     await transport.save();
@@ -266,18 +271,39 @@ for (const removalFails of [false, true]) {
     let isCurrent = true;
     let load: Promise<void> | undefined;
     const rollbackError = new Error("cannot save restored session");
-    const save = transport.save.bind(transport);
-    transport.save = async () => {
-      if (!isCurrent) throw rollbackError;
-      await save();
+    let releaseSave!: () => void;
+    const delayedSave = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    let request: Promise<unknown> | undefined;
+    const save = CookieJarStore.prototype.save;
+    t.mock.method(CookieJarStore.prototype, "save", async function (
+      this: CookieJarStore,
+      jar: CookieJar,
+    ) {
+      if (jar === previous) throw rollbackError;
+      if (request) {
+        await delayedSave;
+        await save.call(this, jar);
+        return;
+      }
+      await save.call(this, jar);
+      request = transport.requestJson("/login/getLoginList");
+      // Let the response reach its save path while adoption owns the queue.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       isCurrent = false;
       load = transport.load();
-    };
+    });
 
-    await assert.rejects(transport.adoptSession(candidate, {
-      isCurrent: () => isCurrent,
-      onCommit: () => assert.fail("superseded candidate was committed"),
-    }), (error) => error === rollbackError);
+    try {
+      await assert.rejects(transport.adoptSession(candidate, {
+        isCurrent: () => isCurrent,
+        onCommit: () => assert.fail("superseded candidate was committed"),
+      }), (error) => error === rollbackError);
+    } finally {
+      releaseSave();
+      await request;
+    }
     await load;
     await transport.load();
     assert.equal(transport.jar, previous);
