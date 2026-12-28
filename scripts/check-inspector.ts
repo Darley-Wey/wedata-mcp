@@ -93,6 +93,9 @@ export function runInspectorZeroWarningCheck(
   }
 
   const tools = parsed.result?.tools;
+  if (!Array.isArray(tools)) {
+    throw new Error("INSPECTOR_INVALID_TOOL_LIST");
+  }
 
   const toolFindings = Array.isArray(parsed.schemaFindings)
     ? parsed.schemaFindings

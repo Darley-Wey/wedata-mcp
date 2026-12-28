@@ -1,3 +1,4 @@
+import { assertPrivateSession } from "./private-session.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -581,7 +582,7 @@ test("an authenticated MP session is saved privately and resumes SSO without ask
     await first.auth.startDesktopLogin({ username: "allowed" });
     await first.desktop.pending;
     assert.equal(first.auth.pollLogin().current_account?.appid, "wx-allowed");
-    assert.equal((await fs.stat(`${sessionFile}.mp`)).mode & 0o777, 0o600);
+    await assertPrivateSession(`${sessionFile}.mp`);
     first.auth.dispose();
 
     second = fixture({ sessionFile, verifiedUsername: null });

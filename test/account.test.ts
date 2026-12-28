@@ -1,3 +1,4 @@
+import { assertPrivateSession } from "./private-session.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -176,7 +177,7 @@ test("optional session persistence survives restart and logout deletes both sess
       WEDATA_ORIGIN,
     );
     await transport.save();
-    assert.equal((await fs.stat(sessionFile)).mode & 0o777, 0o600);
+    await assertPrivateSession(sessionFile);
 
     await fs.writeFile(`${sessionFile}.mp`, JSON.stringify({ username: "gh" }), {
       mode: 0o600,

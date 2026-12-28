@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { createPrivateWindowsFile } from "./windows-session.js";
 import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -7,8 +9,6 @@ import { WeDataError, type WeDataErrorCode } from "./errors.js";
 export interface WriteOptions {
   shouldCommit?: () => boolean;
 }
-
-let tempFileCounter = 0;
 
 export class JsonFileStore<T> {
   readonly filePath: string | null;
@@ -47,12 +47,15 @@ export class JsonFileStore<T> {
       recursive: true,
       mode: 0o700,
     });
-    const temporary = `${this.filePath}.${process.pid}.${Date.now()}.${++tempFileCounter}.tmp`;
+    const temporary = `${this.filePath}.${randomUUID()}.tmp`;
+    const windows = process.platform === "win32";
+    if (windows) await createPrivateWindowsFile(temporary);
     try {
       await fs.writeFile(temporary, JSON.stringify(value), {
+        flag: windows ? "r+" : "wx",
         mode: 0o600,
       });
-      await fs.chmod(temporary, 0o600);
+      if (!windows) await fs.chmod(temporary, 0o600);
       if (!canCommit()) {
         await fs.rm(temporary, { force: true }).catch(() => {});
         return false;

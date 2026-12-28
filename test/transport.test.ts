@@ -1,3 +1,4 @@
+import { assertPrivateSession } from "./private-session.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -191,7 +192,7 @@ test("session persistence, candidate creation, and adoptSession rollback work cl
       WEDATA_ORIGIN,
     );
     await transport.save();
-    assert.equal((await fs.stat(sessionFile)).mode & 0o777, 0o600);
+    await assertPrivateSession(sessionFile);
 
     const candidate = transport.createCandidate();
     assert.equal(candidate.sessionFile, null);

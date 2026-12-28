@@ -21,7 +21,7 @@ npm run dev
 
 服务自动读取项目根目录的 `.env`（进程环境变量优先）。可复制 [.env.example](.env.example) 配置会话文件路径与可选密码：
 
-- `WEDATA_SESSION_FILE`：We分析会话保存路径（权限 `0600`，公众号阶段会话保存在同路径 `.mp` 文件，权限同样为 `0600`）。未设置时会话仅存于内存，重启后需重新登录。
+- `WEDATA_SESSION_FILE`：We分析会话保存路径，公众号阶段会话保存在同路径 `.mp` 文件。写入两类文件时，Linux/macOS 使用 `0600`，Windows 通过系统自带的 Windows PowerShell 创建独立 ACL，仅授权当前用户、SYSTEM 和管理员组。未设置时会话仅存于内存，重启后需重新登录。
 - `WEDATA_PASSWORD`：可选。当公众平台在登录选号后要求账号密码验证（`need_check_pwd`）时自动提交 MD5 摘要（直接对密码原文前 16 位做 MD5，不写入会话文件、日志或 MCP 返回值）。未配置且官网要求密码时，会直接返回 `PASSWORD_REQUIRED` 错误提示配置后重试。
 - `WEDATA_USERNAME`：可选。仅用于限定可使用 `WEDATA_PASSWORD` 的小程序 `username`；登录时不会依据该变量自动选号。
 
