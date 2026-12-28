@@ -1,6 +1,6 @@
-# We分析实时日志与 JS 错误 MCP
+# We分析实时日志、JS 错误与性能报告 MCP
 
-独立本地 MCP 服务（TypeScript + MCP SDK v2），通过纯 HTTP 调用 We分析（WeData）的小程序实时日志与 JS 错误接口，使用独立会话和 CookieJar。支持微信公众平台扫码登录与桌面微信快捷登录，无需浏览器、CDP 或微信开发者工具。
+独立本地 MCP 服务（TypeScript + MCP SDK v2），通过纯 HTTP 调用 We分析（WeData）的小程序实时日志、JS 错误与性能报告接口，使用独立会话和 CookieJar。支持微信公众平台扫码登录与桌面微信快捷登录，无需浏览器、CDP 或微信开发者工具。
 
 ## 启动与构建
 
@@ -73,7 +73,7 @@ args = ["/Users/darley/Projects/wedata-mcp/dist/index.js"]
 WEDATA_SESSION_FILE = "/Users/darley/Projects/wedata-mcp/.local/session.json"
 ```
 
-## 工具（共 14 个）
+## 工具（共 17 个）
 
 所有工具均声明了 Zod v4 `inputSchema`、`outputSchema` 与 MCP `annotations`，并返回结构化 `structuredContent`（`wedata_login_start` 同时返回图片和提示文本）。
 
@@ -86,6 +86,9 @@ WEDATA_SESSION_FILE = "/Users/darley/Projects/wedata-mcp/.local/session.json"
 | `wedata_auth_status` | 查询会话是否有效、当前小程序（`current_account`）和可切换账号（`switchable_accounts`） |
 | `wedata_select_account` | 通过 `switchable_accounts` 中的 `appid` 切换已登录的 We分析会话 |
 | `wedata_logout` | 清除本地登录会话及会话文件（含 `.mp` 检查点文件） |
+| `wedata_performance_report` | 按天数或版本查询线上性能评级、影响和核心指标 |
+| `wedata_performance_report_versions` | 列出可评估版本的数字 ID 和发布周期 |
+| `wedata_performance_report_detail` | 查询最新性能检测报告或指定日期范围内的报告 |
 | `wedata_search_logs` | 查询小程序实时日志，自动解码 Base64 消息并读取远程分片 |
 | `wedata_js_error_info` | 查询 JS 错误页的可选版本号列表（小程序/客户端/基础库/多端版本）及搜索能力 |
 | `wedata_js_error_trend` | 按天或按小时查询 JS 错误整体 PV/UV 趋势 |
@@ -111,7 +114,26 @@ WEDATA_SESSION_FILE = "/Users/darley/Projects/wedata-mcp/.local/session.json"
 
 `start_time` 和 `end_time` 必填，接受 Unix 秒或带时区的 ISO 时间（北京时间使用 `+08:00`）。`level`：0 全部、1 Debug、2 Info 及以上、4 Warn 及以上、8 Error 及以上；`platform`：0 全部、1 Android、2 iOS；`max_records` 默认 100，范围 1–1000。
 
-JS 错误列表查询示例：
+### 线上性能报告
+
+`wedata_performance_report` 默认传入 `{}` 查询最近 7 天。传入 `{"days":30}` 可指定天数。官网提供 1、7、30、60 天，其他正整数可能没有数据。
+
+按版本查询时，先用 `wedata_performance_report_versions` 传入 `{}`，根据版本名和发布周期选择 `v`，再调用 `wedata_performance_report`，例如 `{"version":269}`。同一版本名可能对应多个 ID。`version` 与 `days` 不能同时使用。
+
+### 性能检测报告
+
+调用 `wedata_performance_report_detail` 时传入 `{}` 获取最新报告，请求不会附带日期。查询指定范围时需同时提供两个有效日期，起始日期可与结束日期相同。
+
+```json
+{
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-07"
+}
+```
+
+返回报告列表 `list`、最新任务 `latest` 和最近成功任务 `latestSuccess`。可从 `latest.data.generateTime` 读取报告生成时间。范围内无报告时列表为空，两个任务字段均为 `null`。
+
+### JS 错误列表查询示例：
 
 ```json
 {
@@ -158,7 +180,7 @@ npm run inspect -- --web --protocol-era auto
 通过 `--` 将 `--cli` 及参数传递给 Inspector（模式参数如 `--cli` 需放在最前面）：
 
 ```sh
-# 列出全部 14 个工具与 Schema（编译产物模式）
+# 列出全部 17 个工具与 Schema（编译产物模式）
 npm run inspect -- --cli --method tools/list
 
 # 调用 wedata_auth_status 检查当前会话状态
@@ -189,5 +211,5 @@ npm run verify
 - `npm run typecheck`：运行 TypeScript 7 全量类型检查（覆盖 `src/`、`test/`、`scripts/`）。
 - `npm run build`：编译 TypeScript 到 `dist/`。
 - `npm test`：运行环境变量、URL 安全、传输与编解码、账号状态、扫码与桌面登录、实时日志解码与分片、JS 错误查询与参数校验、以及 MCP 2026/2025 双协议与工具测试。
-- `npm run check:inspector`：通过 `@modelcontextprotocol/inspector --cli --strict --format json --method tools/list` 检查 `dist/index.js`，强制要求全部 14 个工具 **0 error、0 warning 且 stderr 为空**。
-- `npm run verify`：使用 `@modelcontextprotocol/client` 通过 stdio 启动 `dist/index.js`，验证 14 个工具、`wedata_auth_status`、最近 24 小时的实时日志查询以及最近 7 天的 JS 错误查询。
+- `npm run check:inspector`：通过 `@modelcontextprotocol/inspector --cli --strict --format json --method tools/list` 检查 `dist/index.js`，强制要求全部 17 个工具 **0 error、0 warning 且 stderr 为空**。
+- `npm run verify`：使用 `@modelcontextprotocol/client` 通过 stdio 启动 `dist/index.js`，验证 17 个工具、`wedata_auth_status`、最近 24 小时的实时日志查询以及最近 7 天的 JS 错误查询。

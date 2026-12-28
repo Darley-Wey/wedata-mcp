@@ -93,6 +93,13 @@ function createMockRuntime(
       ...overrides.auth,
     },
     apis: {
+      performanceReport: {
+        listVersions: async () => ({ list: [{ v: 269, version: "1.18.8" }] }),
+        getReport: async () => ({
+          evaluate: { global_level: "LEVEL_NORMAL" }, effect: {}, core_metric_list: [],
+        }),
+        getDetail: async () => ({ list: [], latest: null, latestSuccess: null }),
+      },
       realtimeLog: {
         search:
           overrides.search ??
@@ -207,7 +214,7 @@ async function connectStdioClient(
 }
 
 for (const era of ["modern", "legacy"] as const) {
-  test(`serveStdio (${era} era) exposes 14 tools, schemas, annotations, and structuredContent`, async () => {
+  test(`serveStdio (${era} era) exposes 17 tools, schemas, annotations, and structuredContent`, async () => {
     const calls: Array<{ method: string; arg?: unknown }> = [];
     const runtime = createMockRuntime({
       auth: {
@@ -230,7 +237,7 @@ for (const era of ["modern", "legacy"] as const) {
     const { client, close } = await connectStdioClient(runtime, era);
     try {
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 14);
+      assert.equal(tools.length, 17);
 
       const expectedNames = [
         "wedata_login_start",
@@ -241,6 +248,9 @@ for (const era of ["modern", "legacy"] as const) {
         "wedata_select_account",
         "wedata_logout",
         "wedata_search_logs",
+        "wedata_performance_report_detail",
+        "wedata_performance_report",
+        "wedata_performance_report_versions",
         "wedata_js_error_info",
         "wedata_js_error_trend",
         "wedata_js_error_list",
@@ -405,6 +415,21 @@ for (const era of ["modern", "legacy"] as const) {
       });
       assert.deepEqual(logoutResult.structuredContent, {
         authenticated: false,
+      });
+
+      const online = await client.callTool({
+        name: "wedata_performance_report",
+        arguments: { version: 269 },
+      });
+      assert.deepEqual(online.structuredContent, {
+        evaluate: { global_level: "LEVEL_NORMAL" }, effect: {}, core_metric_list: [],
+      });
+      const report = await client.callTool({
+        name: "wedata_performance_report_detail",
+        arguments: {},
+      });
+      assert.deepEqual(report.structuredContent, {
+        list: [], latest: null, latestSuccess: null,
       });
 
       // Call wedata_search_logs
@@ -626,7 +651,7 @@ test("createServer supports custom ToolModule extensions and serializes calls vi
   ]);
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 15);
+    assert.equal(tools.length, 18);
     assert.ok(tools.some((tool) => tool.name === "wedata_custom_ping"));
 
     const [logoutRes, pingRes] = await Promise.all([

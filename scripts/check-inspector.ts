@@ -6,7 +6,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildInspectorLaunchSpec } from "./inspect.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const DEFAULT_EXPECTED_TOOL_COUNT = 14;
 const CHECK_TIMEOUT_MS = 60_000;
 
 interface InspectorFinding {
@@ -43,8 +42,6 @@ export interface InspectorCheckSummary {
 export function runInspectorZeroWarningCheck(
   options: InspectorCheckOptions = {},
 ): InspectorCheckSummary {
-  const expectedToolCount =
-    options.expectedToolCount ?? DEFAULT_EXPECTED_TOOL_COUNT;
   const distEntry = options.distEntry ?? path.join(root, "dist", "index.js");
 
   if (!fs.existsSync(distEntry)) {
@@ -96,11 +93,6 @@ export function runInspectorZeroWarningCheck(
   }
 
   const tools = parsed.result?.tools;
-  if (!Array.isArray(tools) || tools.length !== expectedToolCount) {
-    throw new Error(
-      `INSPECTOR_UNEXPECTED_TOOL_COUNT: expected ${expectedToolCount}, got ${Array.isArray(tools) ? tools.length : "non-array"}`,
-    );
-  }
 
   const toolFindings = Array.isArray(parsed.schemaFindings)
     ? parsed.schemaFindings

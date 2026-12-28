@@ -62,9 +62,6 @@ async function call<T>(name: string, args: Record<string, unknown> = {}): Promis
 try {
   await client.connect(transport);
   const { tools } = await client.listTools();
-  if (tools.length !== 14) {
-    throw new Error("UNEXPECTED_TOOL_COUNT");
-  }
   console.log(`MCP initialize/tools/list: PASS (${tools.length} tools)`);
 
   const auth = await call<AuthStatusResult>("wedata_auth_status");

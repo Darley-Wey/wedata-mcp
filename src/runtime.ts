@@ -30,6 +30,7 @@ export interface WeDataRuntimeLike {
     | "logout"
   >;
   readonly apis: {
+    readonly performanceReport: Pick<WeDataApis["performanceReport"], "getDetail" | "getReport" | "listVersions">;
     readonly realtimeLog: Pick<RealtimeLogApi, "search">;
     readonly jsError: Pick<
       JsErrorApi,
