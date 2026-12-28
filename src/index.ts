@@ -14,22 +14,16 @@ export async function main(): Promise<void> {
   await runtime.load();
 
   let shuttingDown = false;
-  let handle: StdioServerHandle | undefined;
+  let activeServer: ReturnType<typeof createServer> | undefined;
 
   const shutdown = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     runtime.dispose();
-    if (handle) {
-      void handle.close().catch(() => {});
-    }
+    void handle.close().catch(() => {});
   };
 
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-
-  let activeServer: ReturnType<typeof createServer> | undefined;
-  handle = serveStdio(
+  const handle: StdioServerHandle = serveStdio(
     () => {
       const server = createServer(runtime);
       activeServer = server;
@@ -47,6 +41,9 @@ export async function main(): Promise<void> {
       },
     },
   );
+
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 }
 
 if (

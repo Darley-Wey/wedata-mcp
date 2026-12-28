@@ -81,8 +81,20 @@ export function buildInspectorLaunchSpec(
   };
 }
 
+function resolveTscBin(): string {
+  const candidates = [
+    path.join(root, "node_modules", "@typescript", "native", "bin", "tsc"),
+    path.join(root, "node_modules", "typescript", "bin", "tsc"),
+  ];
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) {
+    throw new Error("Unable to locate local TypeScript compiler binary (tsc).");
+  }
+  return found;
+}
+
 function buildDist(): void {
-  const tscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
+  const tscBin = resolveTscBin();
   const result = spawnSync(process.execPath, [tscBin], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],

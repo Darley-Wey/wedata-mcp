@@ -177,6 +177,7 @@ npm run -s inspect:dev -- --cli -q --method tools/call --tool-name wedata_js_err
 ## 验证
 
 ```sh
+npm run lint
 npm run typecheck
 npm run build
 npm test
@@ -184,6 +185,7 @@ npm run check:inspector
 npm run verify
 ```
 
+- `npm run lint`：运行 ESLint Flat Config 类型感知检查（覆盖 `src/`、`test/`、`scripts/`，强制开启 `@typescript-eslint/no-deprecated` 拦截废弃 API）。
 - `npm run typecheck`：运行 TypeScript 7 全量类型检查（覆盖 `src/`、`test/`、`scripts/`）。
 - `npm run build`：编译 TypeScript 到 `dist/`。
 - `npm test`：运行环境变量、URL 安全、传输与编解码、账号状态、扫码与桌面登录、实时日志解码与分片、JS 错误查询与参数校验、以及 MCP 2026/2025 双协议与工具测试。
