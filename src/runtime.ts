@@ -1,6 +1,7 @@
 import { AuthManager } from "./auth/auth-manager.js";
 import type { MpLoginOptions } from "./auth/mp-login.js";
 import { createWeDataApis, type WeDataApis } from "./api/index.js";
+import type { JsErrorApi } from "./api/js-error/api.js";
 import type { RealtimeLogApi } from "./api/realtime-log/api.js";
 import type { WeDataCodecLike } from "./core/codec.js";
 import { SerialQueue } from "./core/mutex.js";
@@ -30,6 +31,15 @@ export interface WeDataRuntimeLike {
   >;
   readonly apis: {
     readonly realtimeLog: Pick<RealtimeLogApi, "search">;
+    readonly jsError: Pick<
+      JsErrorApi,
+      | "getInfo"
+      | "getTrend"
+      | "getSummary"
+      | "getDetailTrend"
+      | "getDetailPie"
+      | "getDetailTable"
+    >;
   };
 }
 

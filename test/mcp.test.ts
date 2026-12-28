@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
+import {
+  buildInspectorLaunchSpec,
+  INSPECTOR_PACKAGE,
+  prepareInspectorArgs,
+  resolveNpxCliPath,
+} from "../scripts/inspect.js";
 import type { SearchLogsResult } from "../src/api/realtime-log/types.js";
 import type {
   AuthStatusResult,
@@ -15,13 +22,18 @@ import { WeDataError } from "../src/core/errors.js";
 import { SerialQueue } from "../src/core/mutex.js";
 import { createServer } from "../src/mcp/server.js";
 import { BUILTIN_TOOL_MODULES } from "../src/mcp/tools/index.js";
-import { registerJsonTool, type ToolModule } from "../src/mcp/types.js";
+import {
+  normalizePortableJsonSchema,
+  registerJsonTool,
+  type ToolModule,
+} from "../src/mcp/types.js";
 import type { WeDataRuntimeLike } from "../src/runtime.js";
 
 function createMockRuntime(
   overrides: {
     auth?: Partial<WeDataRuntimeLike["auth"]>;
     search?: WeDataRuntimeLike["apis"]["realtimeLog"]["search"];
+    jsError?: Partial<WeDataRuntimeLike["apis"]["jsError"]>;
   } = {},
 ): WeDataRuntimeLike {
   const defaultLoginState: LoginState = {
@@ -104,6 +116,65 @@ function createMockRuntime(
             ],
           })),
       },
+      jsError: {
+        getInfo: async () => ({
+          canSearch: true,
+          appVersion: ["1.0.0"],
+          cpfUserVersion: [],
+          clientVersion: ["8.0.50"],
+          sdkVersion: ["3.6.0"],
+          cpfSdkVersion: [],
+        }),
+        getTrend: async () => ({
+          totalPv: 12,
+          totalUv: 5,
+          list: [{ date: "2026-12-21", pv: 12, uv: 5 }],
+        }),
+        getSummary: async () => ({
+          totalCount: 1,
+          list: [
+            {
+              errorMsg: "TypeError: synthetic",
+              errorMsgMd5: "msg-md5",
+              errorStack: "at app.js:1:1",
+              errorStackMd5: "stack-md5",
+              pv: 12,
+              pv_percent: "100%",
+              uv: 5,
+              uv_percent: "100%",
+            },
+          ],
+        }),
+        getDetailTrend: async () => ({
+          totalPv: 12,
+          totalUv: 5,
+          list: [{ date: "2026-12-21 10:00", pv: 12, uv: 5 }],
+        }),
+        getDetailPie: async () => ({
+          totalPv: 12,
+          totalUv: 5,
+          list: [{ key: "Android", pv: 8, uv: 3 }],
+        }),
+        getDetailTable: async () => ({
+          totalCount: 1,
+          list: [
+            {
+              errorMsg: "TypeError: synthetic",
+              errorMsgMd5: "msg-md5",
+              errorStack: "at app.js:1:1",
+              errorStackMd5: "stack-md5",
+              TimeStamp: "1766160000",
+              openId: "o-123",
+              appVersion: "1.0.0",
+              ClientVersion: "8.0.50",
+              sdkVersion: "3.6.0",
+              OsName: "Android",
+              Count: 1,
+            },
+          ],
+        }),
+        ...overrides.jsError,
+      },
     },
   };
 }
@@ -136,7 +207,7 @@ async function connectStdioClient(
 }
 
 for (const era of ["modern", "legacy"] as const) {
-  test(`serveStdio (${era} era) exposes 8 tools, schemas, annotations, and structuredContent`, async () => {
+  test(`serveStdio (${era} era) exposes 14 tools, schemas, annotations, and structuredContent`, async () => {
     const calls: Array<{ method: string; arg?: unknown }> = [];
     const runtime = createMockRuntime({
       auth: {
@@ -159,7 +230,7 @@ for (const era of ["modern", "legacy"] as const) {
     const { client, close } = await connectStdioClient(runtime, era);
     try {
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 8);
+      assert.equal(tools.length, 14);
 
       const expectedNames = [
         "wedata_login_start",
@@ -170,6 +241,12 @@ for (const era of ["modern", "legacy"] as const) {
         "wedata_select_account",
         "wedata_logout",
         "wedata_search_logs",
+        "wedata_js_error_info",
+        "wedata_js_error_trend",
+        "wedata_js_error_list",
+        "wedata_js_error_detail_trend",
+        "wedata_js_error_detail_pie",
+        "wedata_js_error_detail_table",
       ];
       assert.deepEqual(
         tools.map((tool) => tool.name).sort(),
@@ -339,6 +416,107 @@ for (const era of ["modern", "legacy"] as const) {
       assert.equal(searchSc.returned_count, 1);
       assert.equal(searchSc.records[0]?.openid, "o-123");
       assert.equal(searchSc.records[0]?.messages[0]?.message, "synthetic log");
+
+      // Call all 6 JS error tools
+      const jsInfo = await client.callTool({
+        name: "wedata_js_error_info",
+        arguments: {},
+      });
+      assert.equal(jsInfo.isError, undefined);
+      assert.equal(
+        (jsInfo.structuredContent as Record<string, unknown>).canSearch,
+        true,
+      );
+
+      const jsTrend = await client.callTool({
+        name: "wedata_js_error_trend",
+        arguments: { start_time: 1766160000000, end_time: 1766764800000 },
+      });
+      assert.equal(jsTrend.isError, undefined);
+      assert.equal(
+        (jsTrend.structuredContent as Record<string, unknown>).totalPv,
+        12,
+      );
+
+      const jsList = await client.callTool({
+        name: "wedata_js_error_list",
+        arguments: { start_time: 1766160000000, end_time: 1766764800000 },
+      });
+      assert.equal(jsList.isError, undefined);
+      assert.equal(
+        (jsList.structuredContent as Record<string, unknown>).totalCount,
+        1,
+      );
+
+      const jsDetailTrend = await client.callTool({
+        name: "wedata_js_error_detail_trend",
+        arguments: {
+          start_time: 1766160000000,
+          end_time: 1766764800000,
+          errorMsgMd5: "msg-md5",
+          errorStackMd5: "stack-md5",
+        },
+      });
+      assert.equal(jsDetailTrend.isError, undefined);
+      assert.equal(
+        (jsDetailTrend.structuredContent as Record<string, unknown>).totalUv,
+        5,
+      );
+
+      const jsDetailPie = await client.callTool({
+        name: "wedata_js_error_detail_pie",
+        arguments: {
+          start_time: 1766160000000,
+          end_time: 1766764800000,
+          errorMsgMd5: "msg-md5",
+          errorStackMd5: "stack-md5",
+          groupby: "OsName",
+        },
+      });
+      assert.equal(jsDetailPie.isError, undefined);
+      assert.deepEqual(
+        (jsDetailPie.structuredContent as { list: unknown[] }).list,
+        [{ key: "Android", pv: 8, uv: 3 }],
+      );
+
+      const jsDetailTable = await client.callTool({
+        name: "wedata_js_error_detail_table",
+        arguments: {
+          start_time: 1766160000000,
+          end_time: 1766764800000,
+          errorMsgMd5: "msg-md5",
+          errorStackMd5: "stack-md5",
+        },
+      });
+      assert.equal(jsDetailTable.isError, undefined);
+      assert.equal(
+        (jsDetailTable.structuredContent as Record<string, unknown>).totalCount,
+        1,
+      );
+
+      // Verify JS error tool descriptions omit raw /mp2/cgi paths and emit native enums
+      for (const tool of tools.filter((item) =>
+        item.name.startsWith("wedata_js_error_"),
+      )) {
+        assert.equal(tool.annotations?.readOnlyHint, true);
+        assert.equal(tool.annotations?.idempotentHint, true);
+        assert.equal(tool.annotations?.openWorldHint, true);
+        assert.equal(
+          (tool.description ?? "").includes("/mp2/cgi"),
+          false,
+          `${tool.name} description must not mention raw /mp2/cgi path`,
+        );
+      }
+      const pieProps = byName.get("wedata_js_error_detail_pie")?.inputSchema
+        .properties as Record<string, Record<string, unknown>> | undefined;
+      assert.deepEqual(pieProps?.groupby?.enum, [
+        "OsName",
+        "ClientVersion",
+        "sdkVersion",
+        "DeviceModel",
+        "cpfSdkVersion",
+      ]);
+      assert.deepEqual(pieProps?.err_type?.enum, [0, 1, 2, 3]);
     } finally {
       await close();
     }
@@ -448,7 +626,7 @@ test("createServer supports custom ToolModule extensions and serializes calls vi
   ]);
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 15);
     assert.ok(tools.some((tool) => tool.name === "wedata_custom_ping"));
 
     const [logoutRes, pingRes] = await Promise.all([
@@ -465,4 +643,133 @@ test("createServer supports custom ToolModule extensions and serializes calls vi
   } finally {
     await close();
   }
+});
+
+test("normalizePortableJsonSchema converts additionalProperties: {} and type arrays cleanly", () => {
+  const normalized = normalizePortableJsonSchema({
+    type: "object",
+    additionalProperties: {},
+    properties: {
+      singleTypeArray: {
+        type: ["string"],
+        description: "single element",
+      },
+      unionType: {
+        type: ["string", "number"],
+        description: "string or number",
+      },
+      existingAnyOf: {
+        type: ["string", "null"],
+        anyOf: [{ const: "ok" }, { type: "null" }],
+      },
+    },
+  });
+
+  assert.equal(normalized.additionalProperties, true);
+  assert.deepEqual(
+    (normalized.properties as Record<string, unknown>).singleTypeArray,
+    { type: "string", description: "single element" },
+  );
+  assert.deepEqual(
+    (normalized.properties as Record<string, unknown>).unionType,
+    {
+      description: "string or number",
+      anyOf: [{ type: "string" }, { type: "number" }],
+    },
+  );
+  assert.deepEqual(
+    (normalized.properties as Record<string, unknown>).existingAnyOf,
+    {
+      anyOf: [{ const: "ok" }, { type: "null" }],
+      allOf: [{ anyOf: [{ type: "string" }, { type: "null" }] }],
+    },
+  );
+});
+
+test("scripts/inspect.ts builds shell-free launch specs and validates -- arguments", () => {
+  const appdataCandidate = path.join(
+    "C:\\Users\\demo\\AppData\\Roaming",
+    "npm",
+    "node_modules",
+    "npm",
+    "bin",
+    "npx-cli.js",
+  );
+  assert.equal(
+    resolveNpxCliPath({
+      env: { APPDATA: "C:\\Users\\demo\\AppData\\Roaming" },
+      execPath: "C:\\node\\node.exe",
+      existsSync: (candidate) => candidate === appdataCandidate,
+    }),
+    appdataCandidate,
+  );
+
+  assert.deepEqual(
+    buildInspectorLaunchSpec(["--cli", "--method", "tools/list"], {
+      platform: "win32",
+      execPath: "/usr/bin/node",
+      npxCliPath: "/usr/lib/node_modules/npm/bin/npx-cli.js",
+    }),
+    {
+      command: "/usr/bin/node",
+      args: [
+        "/usr/lib/node_modules/npm/bin/npx-cli.js",
+        "-y",
+        INSPECTOR_PACKAGE,
+        "--cli",
+        "--method",
+        "tools/list",
+      ],
+    },
+  );
+
+  assert.throws(
+    () =>
+      buildInspectorLaunchSpec(["--cli"], {
+        platform: "win32",
+        execPath: "C:\\node\\node.exe",
+        npxCliPath: null,
+      }),
+    /npx-cli\.js/,
+  );
+
+  assert.deepEqual(
+    buildInspectorLaunchSpec(["--cli"], {
+      platform: "linux",
+      execPath: "/usr/bin/node",
+      npxCliPath: null,
+    }),
+    {
+      command: "npx",
+      args: ["-y", INSPECTOR_PACKAGE, "--cli"],
+    },
+  );
+
+  assert.deepEqual(
+    prepareInspectorArgs("dev", ["--cli", "--"], {
+      execPath: "/bin/node",
+      rootDir: "/app",
+    }),
+    {
+      helpOrVersion: false,
+      finalArgs: [
+        "--cli",
+        "--",
+        "/bin/node",
+        "--import",
+        "tsx",
+        path.join("/app", "src", "index.ts"),
+      ],
+    },
+  );
+
+  assert.deepEqual(prepareInspectorArgs("dist", ["--help"]), {
+    helpOrVersion: true,
+    finalArgs: ["--help"],
+  });
+
+  assert.throws(
+    () => prepareInspectorArgs("dist", ["--cli", "--", "node", "other.js"]),
+    /Unexpected arguments after "--"/,
+  );
 });

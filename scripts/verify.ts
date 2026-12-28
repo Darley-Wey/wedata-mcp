@@ -3,6 +3,10 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import type {
+  JsErrorInfoResult,
+  JsErrorSummaryResult,
+} from "../src/api/js-error/types.js";
 import type { SearchLogsResult } from "../src/api/realtime-log/types.js";
 import type { AuthStatusResult } from "../src/auth/types.js";
 import { PACKAGE_VERSION } from "../src/core/constants.js";
@@ -58,7 +62,7 @@ async function call<T>(name: string, args: Record<string, unknown> = {}): Promis
 try {
   await client.connect(transport);
   const { tools } = await client.listTools();
-  if (tools.length !== 8) {
+  if (tools.length !== 14) {
     throw new Error("UNEXPECTED_TOOL_COUNT");
   }
   console.log(`MCP initialize/tools/list: PASS (${tools.length} tools)`);
@@ -91,6 +95,22 @@ try {
           count + record.messages.filter((message) => message.decode_error).length,
         0,
       ),
+    }),
+  );
+
+  const jsErrorInfo = await call<JsErrorInfoResult>("wedata_js_error_info");
+  const jsErrorList = await call<JsErrorSummaryResult>("wedata_js_error_list", {
+    start_time: (end - 7 * 86400) * 1000,
+    end_time: end * 1000,
+    limit: 3,
+  });
+  console.log(
+    JSON.stringify({
+      check: "MCP tools/call live js-error query",
+      can_search: jsErrorInfo.canSearch ?? null,
+      app_version_count: jsErrorInfo.appVersion?.length ?? 0,
+      total_count: jsErrorList.totalCount ?? 0,
+      returned_count: jsErrorList.list.length,
     }),
   );
 } catch (error) {

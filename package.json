@@ -12,6 +12,9 @@
     "typecheck": "tsc -p tsconfig.check.json --noEmit",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
+    "inspect": "tsx scripts/inspect.ts dist",
+    "inspect:dev": "tsx scripts/inspect.ts dev",
+    "check:inspector": "tsx scripts/check-inspector.ts",
     "test": "tsx --test test/*.test.ts",
     "verify": "tsx scripts/verify.ts",
     "clean": "rm -rf dist"
