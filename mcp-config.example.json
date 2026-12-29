@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "wedata": {
-      "command": "/Users/darley/.nvm/versions/node/v22.19.0/bin/node",
-      "args": ["/Users/darley/Projects/wedata-mcp/dist/index.js"],
+      "command": "npx",
+      "args": ["-y", "@darley/wedata-mcp"],
       "env": {
-        "WEDATA_SESSION_FILE": "/Users/darley/Projects/wedata-mcp/.local/session.json"
+        "WEDATA_SESSION_FILE": "/path/to/wedata-session.json"
       }
     }
   }

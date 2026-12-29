@@ -1,3 +1,5 @@
+#!/usr/bin/env node
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -46,10 +48,17 @@ export async function main(): Promise<void> {
   process.once("SIGTERM", shutdown);
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-) {
+function isDirectExecution(): boolean {
+  if (!process.argv[1]) return false;
+  const entryPath = path.resolve(process.argv[1]);
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(entryPath)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(entryPath).href;
+  }
+}
+
+if (isDirectExecution()) {
   main().catch(() => {
     console.error("wedata-mcp 启动失败，请检查会话文件和依赖。");
     process.exitCode = 1;

@@ -1,9 +1,43 @@
 {
-  "name": "wedata-mcp",
+  "name": "@darley/wedata-mcp",
   "version": "0.2.0",
-  "private": true,
+  "description": "MCP server for WeChat Mini Program WeData (We分析) real-time logs, JS errors, and performance reports via pure HTTP",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "wechat",
+    "miniprogram",
+    "wedata",
+    "weanalysis",
+    "logs",
+    "js-error",
+    "performance"
+  ],
+  "license": "MIT",
+  "author": "Darley <darley.wey@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Darley-Wey/wedata-mcp.git"
+  },
+  "homepage": "https://github.com/Darley-Wey/wedata-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/Darley-Wey/wedata-mcp/issues"
+  },
   "type": "module",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "wedata-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -18,7 +52,8 @@
     "check:inspector": "tsx scripts/check-inspector.ts",
     "test": "tsx --test test/*.test.ts",
     "verify": "tsx scripts/verify.ts",
-    "clean": "rm -rf dist"
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm run clean && npm run build && npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
