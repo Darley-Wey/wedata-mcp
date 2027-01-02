@@ -6,3 +6,17 @@ dist/
 .env
 .env.*
 !.env.example
+
+# IDE & Editor
+.idea/
+.vscode/
+*.iml
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS
+.DS_Store
+Thumbs.db
