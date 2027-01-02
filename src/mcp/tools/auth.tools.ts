@@ -4,6 +4,7 @@ import {
   registerJsonTool,
   type ToolModule,
 } from "../types.js";
+import { QR_LOGIN_APP_URI } from "../ui/qr-login.js";
 
 const loginUsernameSchema = z
   .string()
@@ -90,6 +91,11 @@ export const authToolModule: ToolModule = {
         readOnlyHint: false,
         destructiveHint: true,
         openWorldHint: true,
+      },
+      _meta: {
+        ui: {
+          resourceUri: QR_LOGIN_APP_URI,
+        },
       },
       async handler(input, rt) {
         const image = await rt.auth.startQrLogin(

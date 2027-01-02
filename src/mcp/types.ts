@@ -158,6 +158,7 @@ export interface JsonToolDefinition<
   readonly inputSchema: TInput;
   readonly outputSchema: TOutput;
   readonly annotations: ToolAnnotations;
+  readonly _meta?: Record<string, unknown>;
   handler(
     input: z.infer<TInput>,
     runtime: WeDataRuntimeLike,
@@ -174,6 +175,7 @@ export interface CustomToolDefinition<
   readonly inputSchema: TInput;
   readonly outputSchema: TOutput;
   readonly annotations: ToolAnnotations;
+  readonly _meta?: Record<string, unknown>;
   handler(
     input: z.infer<TInput>,
     runtime: WeDataRuntimeLike,
@@ -193,6 +195,7 @@ function registerQueuedTool<
     readonly inputSchema: TInput;
     readonly outputSchema: TOutput;
     readonly annotations: ToolAnnotations;
+    readonly _meta?: Record<string, unknown>;
   },
   execute: (input: z.infer<TInput>) => Promise<CallToolResult>,
 ): void {
@@ -204,6 +207,7 @@ function registerQueuedTool<
       inputSchema: toPortableStandardSchema(def.inputSchema),
       outputSchema: toPortableStandardSchema(def.outputSchema),
       annotations: def.annotations,
+      ...(def._meta ? { _meta: def._meta } : {}),
     },
     async (args) => {
       try {

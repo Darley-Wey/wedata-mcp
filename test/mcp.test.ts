@@ -798,3 +798,33 @@ test("scripts/inspect.ts builds shell-free launch specs and validates -- argumen
     /Unexpected arguments after "--"/,
   );
 });
+
+test("wedata_login_start exposes MCP App UI metadata and serves ui://wedata/qr-login.html", async () => {
+  const runtime = createMockRuntime();
+  const { client, close } = await connectStdioClient(runtime, "modern");
+  try {
+    const { tools } = await client.listTools();
+    const qrStartTool = tools.find((tool) => tool.name === "wedata_login_start");
+    assert.deepEqual(qrStartTool?._meta, {
+      ui: { resourceUri: "ui://wedata/qr-login.html" },
+    });
+
+    const { resources } = await client.listResources();
+    const qrUiResource = resources.find(
+      (res) => res.uri === "ui://wedata/qr-login.html",
+    );
+    assert.ok(qrUiResource, "QR login UI resource must be registered");
+    assert.equal(qrUiResource.mimeType, "text/html;profile=mcp-app");
+
+    const qrUiRead = await client.readResource({
+      uri: "ui://wedata/qr-login.html",
+    });
+    const qrUiContent = qrUiRead.contents[0];
+    assert.ok(qrUiContent && "text" in qrUiContent);
+    assert.equal(qrUiContent.mimeType, "text/html;profile=mcp-app");
+    assert.ok(qrUiContent.text.includes("<!DOCTYPE html>"));
+    assert.ok(qrUiContent.text.includes("wedata_login_poll"));
+  } finally {
+    await close();
+  }
+});
